@@ -1,7 +1,7 @@
 The purpose of the repository is to listen on GitHub and identify any issue tied to a repository or an enhacement.
 (In order to simplify the process, the agent will be polling Github vs. having a webhook tied to github. The main reason is to have this agent to be run locally vs having it on a cloud provider. As it will run locally, to ensure security, the API will not be exposed on the open)
 The first action is to reach Github every hour to find out if new incidents have been created or enhancements have been requested. This action is deterministic and does not require AI.
-Once a new item has been identified, it is being shared with the agent, then the agent:
+Once a new item has been identified, it is being shared with the agent, then the agent (high level functional view):
 - Evaluate the request to understand if there is any malicius request
 - Assign the ticket to ensure it is not being worked again
 - Clone the repository
@@ -11,3 +11,58 @@ Once a new item has been identified, it is being shared with the agent, then the
 - once code is completed, the agent will push the change to Github on a new branch tied to the ticket and letting the user (HILT) to decide if it merges the change or if it discards it
 - update the ticket to completed, adding in the ticket the link to the committed branch.
 
+Set Up needed:
+Include on the .env all the variables needed
+- Personal access token for GitHub
+- User id tied to the issues to be reviewed
+- Personal token for the LLM to be used
+- LLM for each one of the subagents
+- number of loops review performed by the judge
+
+This agent is built in python, on the requirements.txt you will find all the required python libraries needed.
+
+Detailed steps within the agent
+- Deterministic (not tied to an agent)
+    - poll from Github every X min/hours based on .env
+    - Get issues tied to the user found on .env
+    - From the issue, identify the repository
+- Agent flow build on langgraph:
+    - input: 
+        - Issue information
+        - Repository name
+    - Internal flow
+        - Evaluation sub-agent
+            - Model identified on .env under eval-subagent
+            - Confirm if changes are needed and update the ticket to in progress, if not, update the issue to Duplicated
+        - Plan sub-agent
+            - Model identified on .env under plan-subagent
+            - create a plan for the change and include it as a md on the repository. including Test Cases to evaluate the changes to be added as part of the full regression test suit.
+        - Execution sub-agent 
+            - Model identified on .env under execution-subagent
+            - does the coding and execute the test cases
+        - Judge sub-agent
+            - Model identified on .env under judge-subagent
+            - review the changes, confirm the test case execution and compare with the original ticket, if requirements are not meet, it sends back the request to the execution sub-agent to a max of x times (x will be defined on the .env files).
+    - commit the changes on the repo on a new branch and update the ticket to done
+
+## Running the local agent
+
+- Use Python 3.10 or newer. Create a virtual environment, install the libraries in
+  `requirements.txt`, and fill in the commented values in `.env` (see `.env.example`
+  for the same template).
+- On Windows, a fresh setup can use `py -m venv .venv`, then
+  `.venv\Scripts\Activate.ps1` and `python -m pip install -r requirements.txt`.
+- `GITHUB_ASSIGNEE` is the GitHub login used to select open assigned issues. The agent
+  creates `agent:in-progress` labels while working and excludes agent-managed issues
+  from later polls.
+- The workflow uses Anthropic models configured independently for evaluation,
+  planning, execution, and judging. `JUDGE_MAX_LOOPS` is the maximum number of
+  execution-and-judge cycles for an issue, including its first attempt.
+- Start polling with `python agent.py`. The interval is in minutes; the default is
+  60. For each eligible issue, the agent clones the repository into a temporary
+  directory, writes its plan under `plans/`, runs a supported regression test command,
+  then pushes an approved branch and closes the issue for human review.
+- The `.env` file is ignored by Git. Keep credentials out of issue text and repository
+  files. Issue text and bounded excerpts of tracked source files are sent to Anthropic;
+  confirm this complies with your repository's data policy. The agent runs repository
+  test commands locally, so only use it with repositories you trust.
