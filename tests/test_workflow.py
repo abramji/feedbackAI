@@ -213,6 +213,7 @@ def test_graph_retries_execution_until_the_judge_approves(
         ]
     )
     execution_prompts = []
+    execution_token_limits = []
 
     def invoke(model, *args, **kwargs):
         if model == "eval":
@@ -226,6 +227,7 @@ def test_graph_retries_execution_until_the_judge_approves(
             )
         if model == "execution":
             execution_prompts.append(args[2])
+            execution_token_limits.append(kwargs["max_tokens"])
             return next(execution_patches)
         if model == "judge":
             return next(judge_decisions)
@@ -269,6 +271,7 @@ def test_graph_retries_execution_until_the_judge_approves(
     assert result["branch"] == "agent/issue-7"
     assert result["change_summary"] == "Updated the answer value to 44."
     assert len(execution_prompts) == 2
+    assert execution_token_limits == [32768, 32768]
     assert "Judge feedback from the previous attempt" in execution_prompts[1]
     assert "JUDGE_FEEDBACK_SECRET" in execution_prompts[1]
     assert "correct every actionable judge finding" in execution_prompts[1]

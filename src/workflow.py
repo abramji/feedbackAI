@@ -312,11 +312,14 @@ def build_workflow(settings: Settings):
                 "including regression tests. You may update the root .env.example using "
                 "safe placeholders, but never modify .env or include credential values.",
                 prompt,
+                max_tokens=settings.execution_max_tokens,
             )
-        except _TruncatedModelResponse as error:
+        except _TruncatedModelResponse:
             issue_logger.warning(
-                "Execution attempt %d rejected because its response was truncated.",
+                "Execution attempt %d rejected because its response was truncated "
+                "at the %d-token output limit.",
                 attempt,
+                settings.execution_max_tokens,
             )
             return {
                 "attempt": attempt,

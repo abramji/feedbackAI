@@ -26,6 +26,7 @@ class Settings:
     anthropic_max_tokens: int = 8192
     anthropic_timeout_seconds: int = 180
     plan_max_tokens: int = 16384
+    execution_max_tokens: int = 32768
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -55,6 +56,7 @@ class Settings:
             "ANTHROPIC_TIMEOUT_SECONDS", 180
         )
         plan_max_tokens = _positive_integer("PLAN_MAX_TOKENS", 16384)
+        execution_max_tokens = _positive_integer("EXECUTION_MAX_TOKENS", 32768)
         return cls(
             github_token=os.environ["GITHUB_TOKEN"].strip(),
             github_assignee=os.environ["GITHUB_ASSIGNEE"].strip(),
@@ -72,6 +74,7 @@ class Settings:
             anthropic_max_tokens=anthropic_max_tokens,
             anthropic_timeout_seconds=anthropic_timeout_seconds,
             plan_max_tokens=plan_max_tokens,
+            execution_max_tokens=execution_max_tokens,
         )
 
 

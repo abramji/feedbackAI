@@ -61,7 +61,9 @@ Detailed steps within the agent
   execution-and-judge cycles for an issue, including its first attempt.
   `ANTHROPIC_MAX_TOKENS` controls the output-token limit for subagent responses
   (default 8192); planning has a separate `PLAN_MAX_TOKENS` limit (default
-  16384) and is prompted to stay concise while covering every requirement.
+  16384), and execution has an `EXECUTION_MAX_TOKENS` limit (default 32768) for
+  generated patches. Set a larger execution limit for unusually large changes if
+  the selected model supports it.
   `ANTHROPIC_TIMEOUT_SECONDS` sets the request timeout (default 180 seconds);
   one retry is allowed for transient failures. Logs include elapsed time for
   each model call and regression-test run.
