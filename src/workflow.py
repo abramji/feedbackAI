@@ -58,6 +58,7 @@ _SENSITIVE_SUFFIXES = {".cer", ".crt", ".key", ".pem", ".p12", ".pfx"}
 _PLAN_COMPLETE_MARKER = "<!-- PLAN COMPLETE -->"
 _MAX_PLAN_ATTEMPTS = 3
 _MAX_JUNIOR_CALLS_PER_TASK = 3
+_JUNIOR_TRUNCATION_RETRY_MAX_TOKENS = 8_192
 _MAX_EXECUTION_CONFIRMATIONS = 3
 _EXECUTION_CONFIRMATION_MAX_TOKENS = 2048
 
@@ -336,19 +337,49 @@ def build_workflow(settings: Settings):
             task_feedback: str = "",
         ) -> str | None:
             nonlocal implementation_applied
+            truncation_retry = False
             for junior_attempt in range(1, _MAX_JUNIOR_CALLS_PER_TASK + 1):
                 previous_diff = _git_diff(repo_path, issue_logger)
                 retry_feedback = task_feedback or state.get("execution_feedback") or ""
                 retry_file_context = _patch_failure_context(
                     repo_path, retry_feedback, issue_logger
                 )
+                if truncation_retry:
+                    approved_plan_context = (
+                        f"Approved plan task:\n{task_label}\n{task_text}"
+                    )
+                    repository_context = _execution_review_context(
+                        repo_path,
+                        task_text + "\n" + _issue_text(state["issue"]),
+                        previous_diff,
+                        issue_logger,
+                    )
+                    current_changes = _summarize_diff(previous_diff)
+                    output_limit = min(
+                        settings.execution_max_tokens,
+                        _JUNIOR_TRUNCATION_RETRY_MAX_TOKENS,
+                    )
+                    truncation_guidance = (
+                        "\n\nThe previous response exceeded the output limit. "
+                        "Implement only the assigned task, using the smallest "
+                        "complete patch possible. Do not repeat or expand work from "
+                        "other plan tasks. Keep the diff within the available "
+                        f"{output_limit}-token output budget."
+                    )
+                else:
+                    approved_plan_context = (
+                        f"Approved plan:\n{state['plan']}\n\n"
+                        f"Your one task:\n{task_label}\n{task_text}"
+                    )
+                    repository_context = _repository_context(repo_path, issue_logger)
+                    current_changes = previous_diff or "(none)"
+                    output_limit = settings.execution_max_tokens
+                    truncation_guidance = ""
                 prompt = (
                     f"Issue:\n{_issue_text(state['issue'])}\n\n"
-                    f"Approved plan:\n{state['plan']}\n\n"
-                    f"Your one task:\n{task_label}\n{task_text}\n\n"
-                    f"Repository context:\n"
-                    f"{_repository_context(repo_path, issue_logger)}\n\n"
-                    f"Current changes:\n{previous_diff or '(none)'}\n\n"
+                    f"{approved_plan_context}\n\n"
+                    f"Relevant repository context:\n{repository_context}\n\n"
+                    f"Current changes:\n{current_changes}\n\n"
                     f"Judge feedback from the previous attempt "
                     f"(address every actionable finding):\n"
                     f"{state.get('feedback') or '(none)'}\n\n"
@@ -373,6 +404,7 @@ def build_workflow(settings: Settings):
                     "update the root .env.example using safe placeholders, but never "
                     "modify .env or include credential values. Do not include "
                     "commentary or code fences."
+                    f"{truncation_guidance}"
                 )
                 try:
                     patch = _invoke(
@@ -383,12 +415,13 @@ def build_workflow(settings: Settings):
                         "only the approved plan and the single assigned task. Do not "
                         "expand scope. Return a minimal valid diff for that task.",
                         prompt,
-                        max_tokens=settings.execution_max_tokens,
+                        max_tokens=output_limit,
                     )
                 except _TruncatedModelResponse as error:
+                    truncation_retry = True
                     task_feedback = (
                         f"Your response was truncated at "
-                        f"{settings.execution_max_tokens} output tokens: {error}"
+                        f"{output_limit} output tokens: {error}"
                     )
                     issue_logger.warning(
                         "Junior task %s call %d/%d was truncated at the %d-token "
@@ -396,7 +429,7 @@ def build_workflow(settings: Settings):
                         task_label,
                         junior_attempt,
                         _MAX_JUNIOR_CALLS_PER_TASK,
-                        settings.execution_max_tokens,
+                        output_limit,
                     )
                     continue
 

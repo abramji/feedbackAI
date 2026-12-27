@@ -1057,6 +1057,115 @@ def test_invoke_accepts_a_role_specific_token_limit(monkeypatch):
     assert init_kwargs["max_tokens_to_sample"] == 16384
 
 
+def test_junior_truncation_retry_uses_focused_context_and_smaller_output_limit(
+    monkeypatch, tmp_path
+):
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    (repository / "app.py").write_text("value = 0\n", encoding="utf-8")
+    (repository / "unrelated.py").write_text(
+        "UNRELATED_REPOSITORY_SENTINEL = True\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "app.py", "unrelated.py"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+
+    junior_attempts = []
+
+    def invoke(model, settings, system, prompt, **kwargs):
+        if model == "eval":
+            return '{"action":"implement","reason":"A change is needed."}'
+        if model == "plan":
+            return (
+                "## Requirements\nSet the value to one.\n"
+                "## Implementation steps\n"
+                "1. Update app.py to set value to one.\n"
+                "## Tests\nRun the regression suite.\n"
+                "<!-- PLAN COMPLETE -->"
+            )
+        if model == "junior":
+            junior_attempts.append((prompt, kwargs["max_tokens"]))
+            if len(junior_attempts) == 1:
+                raise workflow._TruncatedModelResponse(
+                    "model response was truncated at the output token limit"
+                )
+            return (
+                "diff --git a/app.py b/app.py\n"
+                "--- a/app.py\n"
+                "+++ b/app.py\n"
+                "@@ -1 +1 @@\n"
+                "-value = 0\n"
+                "+value = 1\n"
+            )
+        if model == "execution":
+            return '{"complete":true,"feedback":"The task is satisfied."}'
+        if model == "judge":
+            return (
+                '{"approved":true,"feedback":"Looks good.",'
+                '"summary":"Updated the value."}'
+            )
+        raise AssertionError(f"Unexpected model: {model}")
+
+    monkeypatch.setattr(workflow, "_invoke", invoke)
+    monkeypatch.setattr(workflow, "_run_regression_tests", lambda path: "passed")
+    monkeypatch.setattr(workflow, "_run_git", lambda *args, **kwargs: None)
+    settings = Settings(
+        github_token="token",
+        github_assignee="assignee",
+        anthropic_api_key="key",
+        eval_model="eval",
+        plan_model="plan",
+        execution_model="execution",
+        junior_dev_model="junior",
+        judge_model="judge",
+        poll_interval_minutes=60,
+        judge_max_loops=2,
+        git_commit_name="Agent",
+        git_commit_email="agent@example.invalid",
+        execution_max_tokens=32768,
+    )
+
+    result = workflow.build_workflow(settings).invoke(
+        {
+            "issue": {
+                "repository": {"full_name": "owner/repo"},
+                "number": 20,
+                "title": "Update the value",
+                "body": "Set app.py value to one.",
+            },
+            "repo_path": str(repository),
+        }
+    )
+
+    assert result["execution_complete"] is True
+    assert result["approved"] is True
+    assert [limit for _, limit in junior_attempts] == [32768, 8192]
+    retry_prompt = junior_attempts[1][0]
+    assert "Approved plan task:" in retry_prompt
+    assert "Approved plan:\n" not in retry_prompt
+    assert "--- app.py ---\nvalue = 0" in retry_prompt
+    assert "UNRELATED_REPOSITORY_SENTINEL" not in retry_prompt
+
+
 def test_plan_retries_truncated_model_response(monkeypatch, tmp_path):
     repository = tmp_path / "repository"
     repository.mkdir()
