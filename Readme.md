@@ -40,7 +40,10 @@ Detailed steps within the agent
             - create a plan for the change and include it as a md on the repository. including Test Cases to evaluate the changes to be added as part of the full regression test suit.
         - Execution sub-agent 
             - Model identified on .env under execution-subagent
-            - does the coding and execute the test cases
+            - Based on the plan assigns tasks to the Junior Dev Sub-agent and validates the completion of the plan
+        - Junior Dev Sub-agent
+            - Model identified on .env under junior-dev
+            - Modifies the repository accordingly to the tasks assigned by the execute agent.
         - Judge sub-agent
             - Model identified on .env under judge-subagent
             - review the changes, confirm the test case execution and compare with the original ticket, if requirements are not meet, it sends back the request to the execution sub-agent to a max of x times (x will be defined on the .env files).
