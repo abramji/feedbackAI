@@ -382,9 +382,11 @@ def test_incomplete_plan_is_blocked_without_saving_or_executing(
 
 
 def test_invoke_rejects_response_truncated_at_token_limit(monkeypatch):
+    init_kwargs = {}
+
     class TruncatedChat:
         def __init__(self, **kwargs):
-            pass
+            init_kwargs.update(kwargs)
 
         def invoke(self, messages):
             return SimpleNamespace(
@@ -409,10 +411,62 @@ def test_invoke_rejects_response_truncated_at_token_limit(monkeypatch):
                 judge_max_loops=2,
                 git_commit_name="Agent",
                 git_commit_email="agent@example.invalid",
+                anthropic_max_tokens=2048,
             ),
             "system",
             "prompt",
         )
+
+    assert init_kwargs["max_tokens_to_sample"] == 2048
+
+
+def test_plan_retries_truncated_model_response(monkeypatch, tmp_path):
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    (repository / "app.py").write_text("answer = 42\n", encoding="utf-8")
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "app.py"], cwd=repository, check=True, capture_output=True
+    )
+
+    def invoke(model, *args):
+        if model == "eval":
+            return '{"action":"implement","reason":"A change is needed."}'
+        if model == "plan":
+            raise workflow._TruncatedModelResponse(
+                "model response was truncated at the output token limit"
+            )
+        raise AssertionError(f"Unexpected model call: {model}")
+
+    monkeypatch.setattr(workflow, "_invoke", invoke)
+    settings = Settings(
+        github_token="token",
+        github_assignee="assignee",
+        anthropic_api_key="key",
+        eval_model="eval",
+        plan_model="plan",
+        execution_model="execution",
+        judge_model="judge",
+        poll_interval_minutes=60,
+        judge_max_loops=2,
+        git_commit_name="Agent",
+        git_commit_email="agent@example.invalid",
+    )
+
+    result = workflow.build_workflow(settings).invoke(
+        {
+            "issue": {
+                "repository": {"full_name": "owner/repo"},
+                "number": 15,
+                "title": "Update answer",
+                "body": "Change the answer.",
+            },
+            "repo_path": str(repository),
+        }
+    )
+
+    assert result["action"] == "block"
+    assert "model response was truncated" in result["reason"]
 
 
 def test_parse_json_accepts_an_object_in_a_json_fence():

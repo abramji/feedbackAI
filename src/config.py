@@ -23,6 +23,7 @@ class Settings:
     judge_max_loops: int
     git_commit_name: str
     git_commit_email: str
+    anthropic_max_tokens: int = 128000
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -47,6 +48,7 @@ class Settings:
 
         poll_interval = _positive_integer("POLL_INTERVAL_MINUTES", 60)
         judge_max_loops = _positive_integer("JUDGE_MAX_LOOPS", 3)
+        anthropic_max_tokens = _positive_integer("ANTHROPIC_MAX_TOKENS", 128000)
         return cls(
             github_token=os.environ["GITHUB_TOKEN"].strip(),
             github_assignee=os.environ["GITHUB_ASSIGNEE"].strip(),
@@ -61,6 +63,7 @@ class Settings:
             or "Local Feedback Agent",
             git_commit_email=os.getenv("GIT_COMMIT_EMAIL", "").strip()
             or "feedback-agent@users.noreply.github.com",
+            anthropic_max_tokens=anthropic_max_tokens,
         )
 
 

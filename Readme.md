@@ -58,6 +58,8 @@ Detailed steps within the agent
 - The workflow uses Anthropic models configured independently for evaluation,
   planning, execution, and judging. `JUDGE_MAX_LOOPS` is the maximum number of
   execution-and-judge cycles for an issue, including its first attempt.
+  `ANTHROPIC_MAX_TOKENS` controls the output-token limit for subagent responses
+  and defaults to 8192.
 - Start polling with `python agent.py`. The interval is in minutes; the default is
   60. For each eligible issue, the agent clones the repository into a temporary
   directory, writes its plan under `plans/`, runs a supported regression test command,
