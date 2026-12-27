@@ -349,7 +349,10 @@ def build_workflow(settings: Settings):
                     "valid changes. On judge-feedback tasks, correct every actionable "
                     "judge finding within the approved plan. Respond only with a "
                     "git-apply-compatible unified diff, including diff --git headers. "
-                    "You may update the root "
+                    "If a previous patch was rejected, rebuild the diff from scratch "
+                    "and correct its reported syntax error. Ensure each file has "
+                    "complete diff --git, ---/+++, and valid @@ hunk headers. You may "
+                    "update the root "
                     ".env.example using safe placeholders, but never modify .env or "
                     "include credential values. Do not include commentary or code fences."
                 )
@@ -892,7 +895,13 @@ def _apply_execution_patch(
             task_label,
             junior_attempt,
         )
-        return "Patch rejected by git apply --check:\n" + _command_output(checked)
+        check_error = _command_output(checked)
+        return (
+            "Patch rejected by git apply --check:\n"
+            + check_error
+            + "\n"
+            + _patch_structure_diagnostic(patch, check_error)
+        )
 
     applied = subprocess.run(
         ["git", "apply", "--recount", "--"],
@@ -917,6 +926,36 @@ def _apply_execution_patch(
         execution_attempt,
     )
     return None
+
+
+def _patch_structure_diagnostic(patch: str, error: str) -> str:
+    """Describe diff syntax near a parse error without exposing source lines."""
+    lines = patch.splitlines()
+    line_match = re.search(r"(?:<stdin>:|line )(\d+)", error)
+    error_line = int(line_match.group(1)) if line_match else 1
+    start = max(1, error_line - 2)
+    end = min(len(lines), error_line + 2)
+    diagnostic = []
+    for line_number in range(start, end + 1):
+        line = lines[line_number - 1]
+        if line.startswith(("diff --git ", "--- ", "+++ ", "@@")):
+            shape = line
+        elif line.startswith("\\"):
+            shape = "\\ no-newline marker"
+        elif line.startswith("+"):
+            shape = "+ added line (content omitted)"
+        elif line.startswith("-"):
+            shape = "- removed line (content omitted)"
+        elif line:
+            shape = " context line (content omitted)"
+        else:
+            shape = "(blank line)"
+        diagnostic.append(f"{line_number}: {shape}")
+    return (
+        f"Patch structure near line {error_line} "
+        "(source line contents omitted):\n"
+        + "\n".join(diagnostic)
+    )
 
 
 def _summarize_diff(diff: str) -> str:

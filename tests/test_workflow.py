@@ -554,6 +554,26 @@ def test_execution_patch_recounts_incorrect_hunk_lengths(tmp_path):
     assert source.read_text(encoding="utf-8") == "value = 2\nenabled = True\n"
 
 
+def test_patch_structure_diagnostic_omits_diff_content():
+    patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ malformed hunk @@\n"
+        "-private source line\n"
+        "+replacement line\n"
+    )
+
+    diagnostic = workflow._patch_structure_diagnostic(
+        patch, "error: corrupt patch at <stdin>:4"
+    )
+
+    assert "4: @@ malformed hunk @@" in diagnostic
+    assert "added line (content omitted)" in diagnostic
+    assert "private source line" not in diagnostic
+    assert "replacement line" not in diagnostic
+
+
 def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
     monkeypatch, tmp_path
 ):
@@ -591,6 +611,14 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
         "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
         "@@ -1 +1 @@\n-answer = 42\n+answer = 43\n"
     )
+    malformed_patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ malformed hunk @@\n"
+        "-answer = 42\n"
+        "+answer = 43\n"
+    )
     plan_prompts = []
     execution_prompts = []
     judge_calls = []
@@ -611,7 +639,7 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
         if model == "junior":
             execution_prompts.append(prompt)
             return (
-                "The requested changes are implemented."
+                malformed_patch
                 if len(execution_prompts) == 1
                 else valid_patch
             )
@@ -659,10 +687,9 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
     assert result["approved"] is True
     assert len(execution_prompts) == 2
     assert len(judge_calls) == 1
-    assert (
-        "Patch rejected: response contained no diff --git header."
-        in execution_prompts[1]
-    )
+    assert "Patch rejected by git apply --check" in execution_prompts[1]
+    assert "Patch structure near line" in execution_prompts[1]
+    assert "@@ malformed hunk @@" in execution_prompts[1]
     assert source.read_text(encoding="utf-8") == "answer = 43\n"
 
 
