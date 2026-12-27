@@ -1300,7 +1300,7 @@ def test_implementation_tasks_split_peer_bullets_into_focused_subtasks():
     assert tasks[3] == "6. Add focused tracing tests."
 
 
-def test_plan_task_total_must_match_executor_task_count():
+def test_plan_task_total_is_normalized_to_executor_task_count():
     plan = (
         "## Requirements\n- AC-1: Implement the first change.\n"
         "- AC-2: Implement the second change.\n"
@@ -1316,8 +1316,37 @@ def test_plan_task_total_must_match_executor_task_count():
 
     assert len(workflow._implementation_tasks(plan)) == 3
     assert workflow._validate_plan(plan)
-    with pytest.raises(ValueError, match="declares 4 tasks, but the executor extracts 3"):
-        workflow._validate_plan(plan.replace("Total tasks: 3", "Total tasks: 4"))
+    normalized = workflow._validate_plan(plan.replace("Total tasks: 3", "Total tasks: 4"))
+    assert "Total tasks: 3" in normalized
+
+
+def test_plan_task_total_is_normalized_when_peer_bullets_expand_to_eleven_tasks():
+    plan = (
+        "## Requirements\n- AC-1: Implement the requested change.\n"
+        "## Implementation steps\n"
+        "Total tasks: 3\n"
+        "1. Update the first component. Covers: AC-1.\n"
+        "  - First focused change.\n"
+        "  - Second focused change.\n"
+        "  - Third focused change.\n"
+        "  - Fourth focused change.\n"
+        "  - Fifth focused change.\n"
+        "2. Update the second component. Covers: AC-1.\n"
+        "  - Sixth focused change.\n"
+        "  - Seventh focused change.\n"
+        "  - Eighth focused change.\n"
+        "3. Add tests. Covers: AC-1.\n"
+        "  - Ninth focused change.\n"
+        "  - Tenth focused change.\n"
+        "  - Eleventh focused change.\n"
+        "## Tests\nRun the regression test for AC-1.\n"
+        "<!-- PLAN COMPLETE -->"
+    )
+
+    normalized = workflow._validate_plan(plan)
+
+    assert len(workflow._implementation_tasks(normalized)) == 11
+    assert "Total tasks: 11" in normalized
 
 
 def test_plan_requires_each_criterion_in_a_task_and_regression_test():

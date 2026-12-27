@@ -63,10 +63,10 @@ Detailed steps within the agent
   planning, junior development, and judging. `JUNIOR_DEV_MODEL` selects the model
   used to implement each plan task and defaults to `EXECUTION_MODEL`. Plans declare
   sequential acceptance-criterion IDs, map each criterion to an implementation task
-  and regression test, and declare their total executable task count; the agent
-  validates these mappings and reports progress as `Implementation task X of Y`.
-  Junior calls run sequentially with up to three calls per task, and oversized
-  numbered steps with multiple peer bullets are split into smaller tasks.
+  and regression test. The agent derives the total executable task count from
+  the parsed plan, reports progress as `Implementation task X of Y`, and splits
+  numbered steps with multiple peer bullets into smaller tasks. Junior calls
+  run sequentially with up to three calls per task.
 - After implementation attempts and regression tests, the current changes and any
   junior-task errors go directly to the judge. There is no separate execution-lead
   review. The judge independently checks the plan against the actual diff and tests,

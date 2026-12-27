@@ -293,12 +293,11 @@ def build_workflow(settings: Settings):
                         "Then give only the necessary implementation steps and specific "
                         "regression tests. "
                         "Under `## Implementation steps`, begin with exactly one line "
-                        "`Total tasks: N`, where N is the exact number of executable tasks "
-                        "the executor will run. Make each task small, independently verifiable, "
-                        "and suitable for one focused patch. Put each independently "
+                        "`Total tasks: N`. The workflow will set N to the number of executable "
+                        "tasks the executor extracts. Make each task small, independently "
+                        "verifiable, and suitable for one focused patch. Put each independently "
                         "implementable change in its own numbered task; use nested bullets "
-                        "only for supporting details. Count any peer bullets that the executor "
-                        "will split as separate tasks when setting N. Do not combine separate "
+                        "only for supporting details. Do not combine separate "
                         "subagent roles, tool boundaries, or documentation work in one task; "
                         "the executor sends results directly to the judge, so do not plan "
                         "a separate execution-lead review. A task should cover one "
@@ -845,10 +844,7 @@ def _validate_plan(response: str) -> str:
         raise ValueError("Implementation steps must be a top-level numbered task list.")
     declared_task_count = _declared_plan_task_count(plan)
     if declared_task_count != task_count:
-        raise ValueError(
-            f"plan declares {declared_task_count} tasks, but the executor extracts "
-            f"{task_count}"
-        )
+        plan = _set_declared_plan_task_count(plan, task_count)
     requirement_ids = _plan_requirement_ids(plan)
     tasks = _implementation_tasks(plan)
     tests = _plan_section_content(plan, "## tests")
@@ -1040,6 +1036,27 @@ def _declared_plan_task_count(plan: str) -> int:
             "Implementation steps must declare exactly one `Total tasks: N` line."
         )
     return counts[0]
+
+
+def _set_declared_plan_task_count(plan: str, task_count: int) -> str:
+    """Set the plan's declared task count to the executor's extracted count."""
+    lines = plan.splitlines()
+    in_steps = False
+    for index, line in enumerate(lines):
+        heading = line.strip().lower()
+        if heading == "## implementation steps":
+            in_steps = True
+            continue
+        if in_steps and line.startswith("## "):
+            break
+        if in_steps and re.fullmatch(
+            r"\s*Total tasks:\s*\d+\s*", line, re.IGNORECASE
+        ):
+            lines[index] = f"Total tasks: {task_count}"
+            return "\n".join(lines)
+    raise ValueError(
+        "Implementation steps must declare exactly one `Total tasks: N` line."
+    )
 
 
 def _implementation_tasks(plan: str) -> list[str]:
