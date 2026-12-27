@@ -21,6 +21,7 @@ def test_anthropic_request_defaults(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_TIMEOUT_SECONDS", raising=False)
     monkeypatch.delenv("PLAN_MAX_TOKENS", raising=False)
     monkeypatch.delenv("EXECUTION_MAX_TOKENS", raising=False)
+    monkeypatch.delenv("JUNIOR_DEV_MODEL", raising=False)
 
     settings = Settings.from_environment()
 
@@ -28,9 +29,13 @@ def test_anthropic_request_defaults(monkeypatch):
     assert settings.anthropic_timeout_seconds == 180
     assert settings.plan_max_tokens == 16384
     assert settings.execution_max_tokens == 32768
+    assert settings.junior_dev_model == "execution"
 
     monkeypatch.setenv("EXECUTION_MAX_TOKENS", "24576")
-    assert Settings.from_environment().execution_max_tokens == 24576
+    monkeypatch.setenv("JUNIOR_DEV_MODEL", "junior")
+    overridden = Settings.from_environment()
+    assert overridden.execution_max_tokens == 24576
+    assert overridden.junior_dev_model == "junior"
 
 
 def test_positive_integer_uses_default_when_unset(monkeypatch):

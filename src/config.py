@@ -27,6 +27,7 @@ class Settings:
     anthropic_timeout_seconds: int = 180
     plan_max_tokens: int = 16384
     execution_max_tokens: int = 32768
+    junior_dev_model: str | None = None
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -65,6 +66,8 @@ class Settings:
             plan_model=os.environ["PLAN_MODEL"].strip(),
             execution_model=os.environ["EXECUTION_MODEL"].strip(),
             judge_model=os.environ["JUDGE_MODEL"].strip(),
+            junior_dev_model=os.getenv("JUNIOR_DEV_MODEL", "").strip()
+            or os.environ["EXECUTION_MODEL"].strip(),
             poll_interval_minutes=poll_interval,
             judge_max_loops=judge_max_loops,
             git_commit_name=os.getenv("GIT_COMMIT_NAME", "").strip()

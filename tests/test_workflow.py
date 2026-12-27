@@ -20,6 +20,7 @@ def test_unapproved_work_is_reported_with_plan_and_change_summary(monkeypatch):
             return {
                 "action": "implement",
                 "approved": False,
+                "execution_complete": False,
                 "plan": "## Requirements\nAdd tracing.",
                 "change_summary": "Added tracing to request handling.",
                 "feedback": "The trace omits failed requests.",
@@ -56,7 +57,7 @@ def test_unapproved_work_is_reported_with_plan_and_change_summary(monkeypatch):
     )
 
     assert captured["label"] == "agent:needs-review"
-    assert "could not apply a patch within 2 attempt(s)" in captured["comment"]
+    assert "could not complete all planned tasks" in captured["comment"]
     assert "## Generated plan\n\n## Requirements\nAdd tracing." in captured["comment"]
     assert "## Implementation summary\n\nAdded tracing to request handling." in captured[
         "comment"
@@ -221,14 +222,16 @@ def test_graph_retries_execution_until_the_judge_approves(
         if model == "plan":
             return (
                 "## Requirements\nPLAN_RESPONSE_SECRET\n"
-                "## Implementation steps\nUpdate the answer.\n"
+                "## Implementation steps\n1. Update the answer.\n"
                 "## Tests\nRun the regression suite.\n"
                 "<!-- PLAN COMPLETE -->"
             )
-        if model == "execution":
+        if model == "junior":
             execution_prompts.append(args[2])
             execution_token_limits.append(kwargs["max_tokens"])
             return next(execution_patches)
+        if model == "execution":
+            return '{"complete":true,"feedback":"All tasks are implemented."}'
         if model == "judge":
             return next(judge_decisions)
         raise AssertionError(f"Unexpected model: {model}")
@@ -246,6 +249,7 @@ def test_graph_retries_execution_until_the_judge_approves(
         eval_model="eval",
         plan_model="plan",
         execution_model="execution",
+        junior_dev_model="junior",
         judge_model="judge",
         poll_interval_minutes=60,
         judge_max_loops=2,
@@ -293,6 +297,216 @@ def test_graph_retries_execution_until_the_judge_approves(
     assert "JUDGE_FEEDBACK_SECRET" not in caplog.text
 
 
+def test_junior_executes_numbered_steps_sequentially_before_judge_review(
+    monkeypatch, tmp_path
+):
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    first_source = repository / "first.py"
+    second_source = repository / "second.py"
+    first_source.write_text("first_value = 0\n", encoding="utf-8")
+    second_source.write_text("second_value = 0\n", encoding="utf-8")
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "first.py", "second.py"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+    junior_patches = iter(
+        [
+            "diff --git a/first.py b/first.py\n--- a/first.py\n+++ b/first.py\n"
+            "@@ -1 +1 @@\n-first_value = 0\n+first_value = 1\n",
+            "diff --git a/second.py b/second.py\n--- a/second.py\n+++ b/second.py\n"
+            "@@ -1 +1 @@\n-second_value = 0\n+second_value = 2\n",
+            "diff --git a/second.py b/second.py\n--- a/second.py\n+++ b/second.py\n"
+            "@@ -1 +1,2 @@\n second_value = 2\n+confirmation_marker = True\n",
+        ]
+    )
+    confirmations = iter(
+        [
+            '{"complete":false,"feedback":"Add a confirmation marker to second.py."}',
+            '{"complete":true,"feedback":"All plan tasks are represented."}',
+        ]
+    )
+    junior_prompts = []
+    lead_prompts = []
+    call_order = []
+    judge_prompts = []
+
+    def invoke(model, settings, system, prompt, **kwargs):
+        if model == "eval":
+            return '{"action":"implement","reason":"A change is needed."}'
+        if model == "plan":
+            return (
+                "## Requirements\nUpdate both values.\n"
+                "## Implementation steps\n"
+                "1. Update first.py.\n   Set first_value to 1.\n"
+                "2. Update second.py.\n   Set second_value to 2.\n"
+                "## Tests\nRun the regression suite.\n"
+                "<!-- PLAN COMPLETE -->"
+            )
+        if model == "junior":
+            call_order.append("junior")
+            junior_prompts.append(prompt)
+            return next(junior_patches)
+        if model == "execution":
+            call_order.append("execution lead")
+            lead_prompts.append(prompt)
+            return next(confirmations)
+        if model == "judge":
+            call_order.append("judge")
+            judge_prompts.append(prompt)
+            return '{"approved":true,"feedback":"Looks good.","summary":"Updated both files."}'
+        raise AssertionError(f"Unexpected model: {model}")
+
+    monkeypatch.setattr(workflow, "_invoke", invoke)
+    monkeypatch.setattr(workflow, "_run_regression_tests", lambda path: "passed")
+    monkeypatch.setattr(workflow, "_run_git", lambda *args, **kwargs: None)
+    settings = Settings(
+        github_token="token",
+        github_assignee="assignee",
+        anthropic_api_key="key",
+        eval_model="eval",
+        plan_model="plan",
+        execution_model="execution",
+        junior_dev_model="junior",
+        judge_model="judge",
+        poll_interval_minutes=60,
+        judge_max_loops=2,
+        git_commit_name="Agent",
+        git_commit_email="agent@example.invalid",
+    )
+
+    result = workflow.build_workflow(settings).invoke(
+        {
+            "issue": {
+                "repository": {"full_name": "owner/repo"},
+                "number": 18,
+                "title": "Update values",
+                "body": "Update both module values.",
+            },
+            "repo_path": str(repository),
+        }
+    )
+
+    assert result["execution_complete"] is True
+    assert result["approved"] is True
+    assert len(junior_prompts) == 3
+    assert "Implementation step 1" in junior_prompts[0]
+    assert "Implementation step 2" in junior_prompts[1]
+    assert "first_value = 1" in junior_prompts[1]
+    assert "Execution lead follow-up" in junior_prompts[2]
+    assert "Add a confirmation marker" in junior_prompts[2]
+    assert len(lead_prompts) == 2
+    assert call_order == [
+        "junior",
+        "junior",
+        "execution lead",
+        "junior",
+        "execution lead",
+        "judge",
+    ]
+    assert "confirmation_marker = True" in judge_prompts[0]
+    assert first_source.read_text(encoding="utf-8") == "first_value = 1\n"
+    assert second_source.read_text(encoding="utf-8") == (
+        "second_value = 2\nconfirmation_marker = True\n"
+    )
+
+
+def test_incomplete_junior_task_stops_after_three_calls_without_judge(
+    monkeypatch, tmp_path
+):
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    source = repository / "app.py"
+    source.write_text("value = 0\n", encoding="utf-8")
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "app.py"], cwd=repository, check=True, capture_output=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+    junior_prompts = []
+
+    def invoke(model, settings, system, prompt, **kwargs):
+        if model == "eval":
+            return '{"action":"implement","reason":"A change is needed."}'
+        if model == "plan":
+            return (
+                "## Requirements\nChange the value.\n"
+                "## Implementation steps\n1. Update app.py.\n"
+                "## Tests\nRun the regression suite.\n"
+                "<!-- PLAN COMPLETE -->"
+            )
+        if model == "junior":
+            junior_prompts.append(prompt)
+            return "I could not produce a valid patch."
+        raise AssertionError(f"Unexpected model call: {model}")
+
+    monkeypatch.setattr(workflow, "_invoke", invoke)
+    settings = Settings(
+        github_token="token",
+        github_assignee="assignee",
+        anthropic_api_key="key",
+        eval_model="eval",
+        plan_model="plan",
+        execution_model="execution",
+        junior_dev_model="junior",
+        judge_model="judge",
+        poll_interval_minutes=60,
+        judge_max_loops=3,
+        git_commit_name="Agent",
+        git_commit_email="agent@example.invalid",
+    )
+
+    result = workflow.build_workflow(settings).invoke(
+        {
+            "issue": {
+                "repository": {"full_name": "owner/repo"},
+                "number": 19,
+                "title": "Change value",
+                "body": "Change the value.",
+            },
+            "repo_path": str(repository),
+        }
+    )
+
+    assert len(junior_prompts) == 3
+    assert result["execution_complete"] is False
+    assert result["approved"] is False
+    assert "after 3 junior calls" in result["execution_feedback"]
+    assert source.read_text(encoding="utf-8") == "value = 0\n"
+
+
 def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
     monkeypatch, tmp_path
 ):
@@ -322,7 +536,7 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
 
     complete_plan = (
         "## Requirements\nImplement the requested behavior.\n"
-        "## Implementation steps\nUpdate app.py.\n"
+        "## Implementation steps\n1. Update app.py.\n"
         "## Tests\nRun the regression suite.\n"
         "<!-- PLAN COMPLETE -->"
     )
@@ -346,6 +560,8 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
             plan_token_limits.append(kwargs["max_tokens"])
             return next(plan_responses)
         if model == "execution":
+            return '{"complete":true,"feedback":"All tasks are implemented."}'
+        if model == "junior":
             execution_prompts.append(prompt)
             return (
                 "The requested changes are implemented."
@@ -367,6 +583,7 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
         eval_model="eval",
         plan_model="plan",
         execution_model="execution",
+        junior_dev_model="junior",
         judge_model="judge",
         poll_interval_minutes=60,
         judge_max_loops=2,
@@ -391,7 +608,7 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
     assert plan_token_limits == [16384, 16384]
     assert "previous plan was rejected" in plan_prompts[1]
     assert "<!-- PLAN COMPLETE -->" not in saved_plan
-    assert result["attempt"] == 2
+    assert result["attempt"] == 1
     assert result["approved"] is True
     assert len(execution_prompts) == 2
     assert len(judge_calls) == 1
