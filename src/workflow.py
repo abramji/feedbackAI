@@ -79,7 +79,8 @@ def process_issue(
         repo_path = Path(temp_dir) / "repository"
         _run_git(
             ["clone", f"https://github.com/{repository}.git", str(repo_path)],
-            settings.github_token,
+            cwd=Path(temp_dir),
+            token=settings.github_token,
         )
         initial_state: WorkflowState = {
             "issue": issue,

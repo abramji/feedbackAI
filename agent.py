@@ -27,12 +27,19 @@ def main() -> None:
     while True:
         try:
             issues = github.find_assigned_issues(settings.github_assignee)
+            logging.info(
+                "Issues Pulled %s",
+                issues
+            )
             for issue in issues:
                 repository = issue["repository"]["full_name"]
                 number = issue["number"]
                 try:
                     github.claim_issue(repository, number)
                     process_issue(issue, settings, github)
+                    logging.info(
+                        "Processing %s#%s completed successfully.", repository, number
+                    )
                 except Exception:
                     logging.exception(
                         "Could not process %s#%s.", repository, number

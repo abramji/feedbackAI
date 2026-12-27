@@ -1,12 +1,67 @@
 """Focused tests for parsing structured subagent responses."""
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
 import src.workflow as workflow
 from src.config import Settings
 from src.workflow import _is_sensitive_path, _parse_json, _sensitive_patch_paths
+
+
+def test_process_issue_uses_temp_directory_as_clone_cwd(monkeypatch):
+    clone_call = {}
+
+    def capture_git(arguments, cwd, token=None):
+        clone_call.update(
+            arguments=arguments,
+            cwd=cwd,
+            cwd_is_directory=Path(cwd).is_dir(),
+            token=token,
+        )
+
+    class DuplicateWorkflow:
+        def invoke(self, state):
+            return {"action": "duplicate", "reason": "Already implemented."}
+
+    class FakeGitHub:
+        def finish_issue(self, *args, **kwargs):
+            pass
+
+    settings = Settings(
+        github_token="test-token",
+        github_assignee="assignee",
+        anthropic_api_key="key",
+        eval_model="eval",
+        plan_model="plan",
+        execution_model="execution",
+        judge_model="judge",
+        poll_interval_minutes=60,
+        judge_max_loops=2,
+        git_commit_name="Agent",
+        git_commit_email="agent@example.invalid",
+    )
+    monkeypatch.setattr(workflow, "_run_git", capture_git)
+    monkeypatch.setattr(workflow, "build_workflow", lambda settings: DuplicateWorkflow())
+
+    workflow.process_issue(
+        {
+            "repository": {"full_name": "owner/repo"},
+            "number": 7,
+            "title": "Already implemented",
+        },
+        settings,
+        FakeGitHub(),
+    )
+
+    assert clone_call["arguments"] == [
+        "clone",
+        "https://github.com/owner/repo.git",
+        str(Path(clone_call["cwd"]) / "repository"),
+    ]
+    assert clone_call["cwd_is_directory"]
+    assert clone_call["token"] == settings.github_token
 
 
 def test_graph_routes_duplicate_issues_without_running_later_subagents(

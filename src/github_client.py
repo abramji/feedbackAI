@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from urllib.parse import quote
 
@@ -48,12 +49,16 @@ class GitHubClient:
         exclusions = " ".join(f"-label:{label}" for label in self.managed_labels)
         query = f"is:issue is:open assignee:{assignee} {exclusions}"
         issues: list[dict[str, Any]] = []
+
+        logging.info("Query built %s", query)
+        
         for page in range(1, 11):
             response = self._request(
                 "GET",
                 "/search/issues",
                 params={"q": query, "per_page": 100, "page": page},
             )
+            logging.info("Query result %s", response.json())
             page_items = response.json().get("items", [])
             for issue in page_items:
                 repository_url = issue.get("repository_url", "")
