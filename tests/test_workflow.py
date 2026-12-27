@@ -539,6 +539,8 @@ def test_execution_patch_recounts_incorrect_hunk_lengths(tmp_path):
         "-value = 1\n"
         "+value = 2\n"
         "+enabled = True\n"
+        "```\n"
+        "The patch is complete.\n"
     )
 
     error = workflow._apply_execution_patch(
@@ -562,13 +564,15 @@ def test_patch_structure_diagnostic_omits_diff_content():
         "@@ malformed hunk @@\n"
         "-private source line\n"
         "+replacement line\n"
+        "UNEXPECTED_TRAILER\n"
     )
 
     diagnostic = workflow._patch_structure_diagnostic(
-        patch, "error: corrupt patch at <stdin>:4"
+        patch, "error: corrupt patch at <stdin>:7"
     )
 
     assert "4: @@ malformed hunk @@" in diagnostic
+    assert "7: unrecognized line format (content omitted)" in diagnostic
     assert "added line (content omitted)" in diagnostic
     assert "private source line" not in diagnostic
     assert "replacement line" not in diagnostic

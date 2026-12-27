@@ -867,7 +867,7 @@ def _apply_execution_patch(
             junior_attempt,
         )
         return "Patch rejected: response contained no diff --git header."
-    patch = response[patch_start:]
+    patch = _strip_patch_wrappers(response[patch_start:])
     protected_files = _sensitive_patch_paths(patch)
     if protected_files:
         issue_logger.warning(
@@ -933,21 +933,39 @@ def _patch_structure_diagnostic(patch: str, error: str) -> str:
     lines = patch.splitlines()
     line_match = re.search(r"(?:<stdin>:|line )(\d+)", error)
     error_line = int(line_match.group(1)) if line_match else 1
-    start = max(1, error_line - 2)
-    end = min(len(lines), error_line + 2)
+    start = max(1, error_line - 6)
+    end = min(len(lines), error_line + 3)
     diagnostic = []
     for line_number in range(start, end + 1):
         line = lines[line_number - 1]
         if line.startswith(("diff --git ", "--- ", "+++ ", "@@")):
             shape = line
+        elif line.startswith(
+            (
+                "index ",
+                "new file mode ",
+                "deleted file mode ",
+                "old mode ",
+                "new mode ",
+                "similarity index ",
+                "dissimilarity index ",
+                "rename from ",
+                "rename to ",
+                "copy from ",
+                "copy to ",
+            )
+        ):
+            shape = "git metadata line (details omitted)"
         elif line.startswith("\\"):
             shape = "\\ no-newline marker"
         elif line.startswith("+"):
             shape = "+ added line (content omitted)"
         elif line.startswith("-"):
             shape = "- removed line (content omitted)"
-        elif line:
+        elif line.startswith(" "):
             shape = " context line (content omitted)"
+        elif line:
+            shape = "unrecognized line format (content omitted)"
         else:
             shape = "(blank line)"
         diagnostic.append(f"{line_number}: {shape}")
@@ -956,6 +974,16 @@ def _patch_structure_diagnostic(patch: str, error: str) -> str:
         "(source line contents omitted):\n"
         + "\n".join(diagnostic)
     )
+
+
+def _strip_patch_wrappers(patch: str) -> str:
+    """Remove a trailing Markdown fence or commentary after a fenced diff."""
+    lines = patch.splitlines()
+    for index, line in enumerate(lines):
+        if re.fullmatch(r"```(?:diff|patch)?|~~~(?:diff|patch)?", line):
+            lines = lines[:index]
+            break
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def _summarize_diff(diff: str) -> str:
