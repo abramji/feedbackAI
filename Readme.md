@@ -58,10 +58,11 @@ Detailed steps within the agent
   from later polls.
 - The workflow uses Anthropic models configured independently for evaluation,
   planning, execution, junior development, and judging. `JUNIOR_DEV_MODEL` selects
-  the model used to implement each numbered plan step and defaults to
-  `EXECUTION_MODEL`. Junior calls run sequentially with up to three calls per task.
-  The execution lead confirms all plan tasks are represented before the aggregate
-  changes are submitted to the judge.
+  the model used to implement each plan task and defaults to `EXECUTION_MODEL`.
+  Junior calls run sequentially with up to three calls per task. Oversized numbered
+  steps with multiple peer bullets are split into smaller tasks. The execution lead
+  confirms all plan tasks are represented before the aggregate changes are submitted
+  to the judge.
   `JUDGE_MAX_LOOPS` is the maximum number of execution-and-judge cycles for an issue,
   including its first attempt.
   `ANTHROPIC_MAX_TOKENS` controls the output-token limit for subagent responses

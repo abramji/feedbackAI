@@ -876,6 +876,43 @@ def test_parse_json_accepts_an_object_in_a_json_fence():
     assert _parse_json('```json\n{"approved": true}\n```') == {"approved": True}
 
 
+def test_implementation_tasks_split_peer_bullets_into_focused_subtasks():
+    plan = (
+        "## Implementation steps\n"
+        "5. Instrument model calls in `src/workflow.py`.\n"
+        "   - Extend `_invoke` with role metadata.\n"
+        "      - Keep existing positional arguments compatible.\n"
+        "   - Wrap calls in traceable spans.\n"
+        "   - Record token usage.\n"
+        "6. Add focused tracing tests.\n"
+        "## Tests\nRun the workflow tests.\n"
+    )
+
+    tasks = workflow._implementation_tasks(plan)
+
+    assert len(tasks) == 4
+    assert all(task.startswith("5. Instrument model calls") for task in tasks[:3])
+    assert "Keep existing positional arguments compatible." in tasks[0]
+    assert "Wrap calls in traceable spans." in tasks[1]
+    assert "Record token usage." in tasks[2]
+    assert tasks[3] == "6. Add focused tracing tests."
+
+
+def test_missing_patch_feedback_tells_junior_to_return_a_diff(tmp_path):
+    feedback = workflow._apply_execution_patch(
+        "I updated the requested files.",
+        tmp_path,
+        logging.LoggerAdapter(logging.getLogger(__name__), {}),
+        1,
+        "Implementation step 1",
+        1,
+    )
+
+    assert feedback is not None
+    assert "no diff --git header" in feedback
+    assert "complete unified diff" in feedback
+
+
 def test_summarize_diff_reports_changed_paths_and_line_counts():
     diff = (
         "diff --git a/src/app.py b/src/app.py\n"

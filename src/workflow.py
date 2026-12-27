@@ -245,8 +245,10 @@ def build_workflow(settings: Settings):
                     "sections: `## Requirements`, `## Implementation steps`, and `## Tests`. "
                     "Keep the plan under 1,000 words. Enumerate every requirement, then give "
                     "only the necessary implementation steps and specific regression tests. "
-                    "Format Implementation steps as a top-level numbered list of independent "
-                    "tasks, putting supporting details in nested bullets. "
+                    "Format Implementation steps as a top-level numbered list of small, "
+                    "independent tasks, each suitable for one focused patch. Split "
+                    "independently implementable changes into separate numbered tasks; "
+                    "use nested bullets only for supporting details. "
                     "Do not repeat repository details or claim tests have been run. Finish "
                     "with the exact final line "
                     f"`{_PLAN_COMPLETE_MARKER}` only after all sections are complete.",
@@ -351,10 +353,12 @@ def build_workflow(settings: Settings):
                     "git-apply-compatible unified diff, including diff --git headers. "
                     "If a previous patch was rejected, rebuild the diff from scratch "
                     "and correct its reported syntax error. Ensure each file has "
-                    "complete diff --git, ---/+++, and valid @@ hunk headers. You may "
-                    "update the root "
-                    ".env.example using safe placeholders, but never modify .env or "
-                    "include credential values. Do not include commentary or code fences."
+                    "complete diff --git, ---/+++, and valid @@ hunk headers. Never "
+                    "reply with only an explanation, summary, or code snippet; every "
+                    "call must return a complete diff with a diff --git header. You may "
+                    "update the root .env.example using safe placeholders, but never "
+                    "modify .env or include credential values. Do not include "
+                    "commentary or code fences."
                 )
                 try:
                     patch = _invoke(
@@ -733,13 +737,41 @@ def _implementation_tasks(plan: str) -> list[str]:
     for line in step_lines:
         if re.match(r"^\d+[.)]\s+\S", line):
             if current_task:
-                tasks.append("\n".join(current_task).strip())
+                tasks.extend(_split_step_bullets("\n".join(current_task).strip()))
             current_task = [line]
         elif current_task:
             current_task.append(line)
     if current_task:
-        tasks.append("\n".join(current_task).strip())
+        tasks.extend(_split_step_bullets("\n".join(current_task).strip()))
     return tasks
+
+
+def _split_step_bullets(step: str) -> list[str]:
+    """Split independently actionable peer bullets into smaller junior tasks."""
+    lines = step.splitlines()
+    bullet_indents = [
+        (index, len(match.group(1)))
+        for index, line in enumerate(lines)
+        if (match := re.match(r"^(\s*)[-*+]\s+\S", line))
+    ]
+    if len(bullet_indents) < 2:
+        return [step]
+
+    base_indent = min(indent for _, indent in bullet_indents)
+    siblings = [index for index, indent in bullet_indents if indent == base_indent]
+    if len(siblings) < 2:
+        return [step]
+
+    prefix = lines[: siblings[0]]
+    subtasks: list[str] = []
+    for sibling_index, start in enumerate(siblings):
+        end = (
+            siblings[sibling_index + 1]
+            if sibling_index + 1 < len(siblings)
+            else len(lines)
+        )
+        subtasks.append("\n".join([*prefix, *lines[start:end]]).strip())
+    return subtasks
 
 
 def _parse_json(response: str) -> dict[str, Any]:
@@ -864,7 +896,11 @@ def _apply_execution_patch(
             task_label,
             junior_attempt,
         )
-        return "Patch rejected: response contained no diff --git header."
+        return (
+            "Patch rejected: response contained no diff --git header. "
+            "Return a complete unified diff beginning with a diff --git header; "
+            "do not return prose or a summary."
+        )
     patch = _strip_patch_wrappers(response[patch_start:])
     protected_files = _sensitive_patch_paths(patch)
     if protected_files:
