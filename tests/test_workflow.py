@@ -507,6 +507,53 @@ def test_incomplete_junior_task_stops_after_three_calls_without_judge(
     assert source.read_text(encoding="utf-8") == "value = 0\n"
 
 
+def test_execution_patch_recounts_incorrect_hunk_lengths(tmp_path):
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    source = repository / "app.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "app.py"], cwd=repository, check=True, capture_output=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+    patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1,1 +1,1 @@\n"
+        "-value = 1\n"
+        "+value = 2\n"
+        "+enabled = True\n"
+    )
+
+    error = workflow._apply_execution_patch(
+        patch,
+        repository,
+        logging.LoggerAdapter(logging.getLogger(__name__), {}),
+        execution_attempt=1,
+        task_label="Implementation step 1",
+        junior_attempt=1,
+    )
+
+    assert error is None
+    assert source.read_text(encoding="utf-8") == "value = 2\nenabled = True\n"
+
+
 def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
     monkeypatch, tmp_path
 ):

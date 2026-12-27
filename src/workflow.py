@@ -878,7 +878,7 @@ def _apply_execution_patch(
         )
 
     checked = subprocess.run(
-        ["git", "apply", "--check", "--"],
+        ["git", "apply", "--recount", "--check", "--"],
         cwd=repo_path,
         input=patch,
         text=True,
@@ -895,7 +895,7 @@ def _apply_execution_patch(
         return "Patch rejected by git apply --check:\n" + _command_output(checked)
 
     applied = subprocess.run(
-        ["git", "apply", "--"],
+        ["git", "apply", "--recount", "--"],
         cwd=repo_path,
         input=patch,
         text=True,
