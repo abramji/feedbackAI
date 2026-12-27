@@ -355,8 +355,10 @@ def build_workflow(settings: Settings):
                     "that case, respond with exactly one line: "
                     "`NO_CHANGES_NEEDED: <brief reason>`. The execution lead will "
                     "verify that the current changes cover the full plan. "
-                    "If a previous patch was rejected, rebuild the diff from scratch "
-                    "and correct its reported syntax error. Ensure each file has "
+                    "If a previous patch was rejected, do not reuse it. Rebuild the "
+                    "diff from scratch against the exact current working-tree contents "
+                    "shown in the repository context, current changes, or retry "
+                    "feedback. Match every hunk context line exactly. Ensure each file has "
                     "complete diff --git, ---/+++, and valid @@ hunk headers. Never "
                     "reply with only an explanation, summary, or code snippet unless "
                     "using the exact no-change marker above. You may "
@@ -916,6 +918,79 @@ def _no_changes_needed_reason(response: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _patch_failure_context(
+    repo_path: Path,
+    error: str,
+    issue_logger: logging.LoggerAdapter | None = None,
+) -> str:
+    """Return bounded, safe current-file context for git apply hunk failures."""
+    active_logger = issue_logger or logger
+    affected: list[tuple[str, int | None]] = []
+    for line in error.splitlines():
+        match = re.search(r"error: patch failed: (.+?):(\d+)$", line)
+        if match:
+            path, line_number = match.group(1), int(match.group(2))
+        else:
+            match = re.search(r"error: (.+?): patch does not apply$", line)
+            if not match:
+                continue
+            path, line_number = match.group(1), None
+        if all(existing_path != path for existing_path, _ in affected):
+            affected.append((path, line_number))
+
+    root = repo_path.resolve()
+    excerpts: list[str] = []
+    for relative_name, line_number in affected[:3]:
+        relative_path = Path(relative_name)
+        if (
+            relative_path.is_absolute()
+            or ".." in relative_path.parts
+            or _is_sensitive_path(relative_path.as_posix())
+            or (
+                relative_path.suffix.lower() not in _SOURCE_SUFFIXES
+                and relative_path.as_posix().lower() != ".env.example"
+            )
+        ):
+            continue
+
+        source_path = (root / relative_path).resolve()
+        try:
+            safe_path = source_path.relative_to(root)
+        except ValueError:
+            continue
+        try:
+            if not source_path.is_file() or source_path.stat().st_size > 100_000:
+                continue
+            content = source_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as read_error:
+            active_logger.warning(
+                "Skipping unreadable patch context file %s: %s",
+                safe_path,
+                read_error,
+            )
+            continue
+
+        lines = content.splitlines()
+        if len(content) > 8_000 and line_number is not None:
+            start = max(1, line_number - 30)
+            end = min(len(lines), line_number + 30)
+            excerpt = "\n".join(
+                f"{index}: {lines[index - 1]}" for index in range(start, end + 1)
+            )
+        else:
+            excerpt = content[:8_000]
+        excerpts.append(
+            f"--- current working-tree file: {safe_path.as_posix()} ---\n{excerpt}"
+        )
+
+    if not excerpts:
+        return ""
+    return (
+        "\n\nCurrent working-tree contents for the rejected hunk(s):\n"
+        + "\n\n".join(excerpts)
+    )
+
+
 def _apply_execution_patch(
     response: str,
     repo_path: Path,
@@ -966,11 +1041,24 @@ def _apply_execution_patch(
             junior_attempt,
         )
         check_error = _command_output(checked)
+        syntax_diagnostic = ""
+        if re.search(
+            r"corrupt patch|patch fragment without header|malformed patch|"
+            r"patch with only garbage",
+            check_error,
+            re.IGNORECASE,
+        ):
+            syntax_diagnostic = "\n" + _patch_structure_diagnostic(
+                patch, check_error
+            )
         return (
             "Patch rejected by git apply --check:\n"
             + check_error
-            + "\n"
-            + _patch_structure_diagnostic(patch, check_error)
+            + syntax_diagnostic
+            + _patch_failure_context(repo_path, check_error, issue_logger)
+            + "\nThe patch was not applied. Rebuild it against the current "
+            "working-tree file contents shown above; do not reuse stale context "
+            "from HEAD or an earlier attempt."
         )
 
     applied = subprocess.run(

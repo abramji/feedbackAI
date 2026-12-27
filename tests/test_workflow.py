@@ -667,6 +667,62 @@ def test_execution_patch_recounts_incorrect_hunk_lengths(tmp_path):
     assert source.read_text(encoding="utf-8") == "value = 2\nenabled = True\n"
 
 
+def test_stale_patch_feedback_includes_current_target_file_contents(tmp_path):
+    repository = tmp_path / "repository"
+    source = repository / "src" / "tracing.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("first = 1\nsecond = 2\ncurrent = 3\n", encoding="utf-8")
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "src/tracing.py"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+    stale_patch = (
+        "diff --git a/src/tracing.py b/src/tracing.py\n"
+        "--- a/src/tracing.py\n"
+        "+++ b/src/tracing.py\n"
+        "@@ -3 +3 @@\n"
+        "-stale = 3\n"
+        "+updated = 3\n"
+    )
+
+    feedback = workflow._apply_execution_patch(
+        stale_patch,
+        repository,
+        logging.LoggerAdapter(logging.getLogger(__name__), {}),
+        execution_attempt=1,
+        task_label="Implementation step 7",
+        junior_attempt=1,
+    )
+
+    assert feedback is not None
+    assert "patch failed: src/tracing.py:3" in feedback
+    assert "current working-tree file: src/tracing.py" in feedback
+    assert "current = 3" in feedback
+    assert "Patch structure near line" not in feedback
+    assert "do not reuse stale context" in feedback
+    assert source.read_text(encoding="utf-8") == (
+        "first = 1\nsecond = 2\ncurrent = 3\n"
+    )
+
+
 def test_patch_structure_diagnostic_omits_diff_content():
     patch = (
         "diff --git a/app.py b/app.py\n"
