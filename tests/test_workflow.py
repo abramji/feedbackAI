@@ -158,7 +158,7 @@ def test_graph_retries_execution_until_the_judge_approves(
         ]
     )
 
-    def invoke(model, *args):
+    def invoke(model, *args, **kwargs):
         if model == "eval":
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
@@ -268,15 +268,17 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
     plan_prompts = []
     execution_prompts = []
     judge_calls = []
+    plan_token_limits = []
     plan_responses = iter(
         ["## Requirements\nThe response ended mid-sentence", complete_plan]
     )
 
-    def invoke(model, settings, system, prompt):
+    def invoke(model, settings, system, prompt, **kwargs):
         if model == "eval":
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
             plan_prompts.append(prompt)
+            plan_token_limits.append(kwargs["max_tokens"])
             return next(plan_responses)
         if model == "execution":
             execution_prompts.append(prompt)
@@ -321,6 +323,7 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
 
     saved_plan = (repository / "plans" / "issue-13.md").read_text(encoding="utf-8")
     assert len(plan_prompts) == 2
+    assert plan_token_limits == [16384, 16384]
     assert "previous plan was rejected" in plan_prompts[1]
     assert "<!-- PLAN COMPLETE -->" not in saved_plan
     assert result["attempt"] == 2
@@ -345,7 +348,7 @@ def test_incomplete_plan_is_blocked_without_saving_or_executing(
         ["git", "add", "app.py"], cwd=repository, check=True, capture_output=True
     )
 
-    def invoke(model, *args):
+    def invoke(model, *args, **kwargs):
         if model == "eval":
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
@@ -426,6 +429,40 @@ def test_invoke_rejects_response_truncated_at_token_limit(monkeypatch):
     assert init_kwargs["max_retries"] == 1
 
 
+def test_invoke_accepts_a_role_specific_token_limit(monkeypatch):
+    init_kwargs = {}
+
+    class TruncatedChat:
+        def __init__(self, **kwargs):
+            init_kwargs.update(kwargs)
+
+        def invoke(self, messages):
+            return SimpleNamespace(
+                response_metadata={"stop_reason": "max_tokens"},
+                content="Incomplete response",
+            )
+
+    monkeypatch.setattr(workflow, "ChatAnthropic", TruncatedChat)
+    settings = Settings(
+        github_token="token",
+        github_assignee="assignee",
+        anthropic_api_key="key",
+        eval_model="eval",
+        plan_model="plan",
+        execution_model="execution",
+        judge_model="judge",
+        poll_interval_minutes=60,
+        judge_max_loops=2,
+        git_commit_name="Agent",
+        git_commit_email="agent@example.invalid",
+    )
+
+    with pytest.raises(workflow._TruncatedModelResponse):
+        workflow._invoke("plan", settings, "system", "prompt", max_tokens=16384)
+
+    assert init_kwargs["max_tokens_to_sample"] == 16384
+
+
 def test_plan_retries_truncated_model_response(monkeypatch, tmp_path):
     repository = tmp_path / "repository"
     repository.mkdir()
@@ -435,7 +472,7 @@ def test_plan_retries_truncated_model_response(monkeypatch, tmp_path):
         ["git", "add", "app.py"], cwd=repository, check=True, capture_output=True
     )
 
-    def invoke(model, *args):
+    def invoke(model, *args, **kwargs):
         if model == "eval":
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":

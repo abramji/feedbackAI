@@ -25,6 +25,7 @@ class Settings:
     git_commit_email: str
     anthropic_max_tokens: int = 8192
     anthropic_timeout_seconds: int = 180
+    plan_max_tokens: int = 16384
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -53,6 +54,7 @@ class Settings:
         anthropic_timeout_seconds = _positive_integer(
             "ANTHROPIC_TIMEOUT_SECONDS", 180
         )
+        plan_max_tokens = _positive_integer("PLAN_MAX_TOKENS", 16384)
         return cls(
             github_token=os.environ["GITHUB_TOKEN"].strip(),
             github_assignee=os.environ["GITHUB_ASSIGNEE"].strip(),
@@ -69,6 +71,7 @@ class Settings:
             or "feedback-agent@users.noreply.github.com",
             anthropic_max_tokens=anthropic_max_tokens,
             anthropic_timeout_seconds=anthropic_timeout_seconds,
+            plan_max_tokens=plan_max_tokens,
         )
 
 

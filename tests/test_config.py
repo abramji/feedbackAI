@@ -19,11 +19,13 @@ def test_anthropic_request_defaults(monkeypatch):
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("ANTHROPIC_MAX_TOKENS", raising=False)
     monkeypatch.delenv("ANTHROPIC_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("PLAN_MAX_TOKENS", raising=False)
 
     settings = Settings.from_environment()
 
     assert settings.anthropic_max_tokens == 8192
     assert settings.anthropic_timeout_seconds == 180
+    assert settings.plan_max_tokens == 16384
 
 
 def test_positive_integer_uses_default_when_unset(monkeypatch):
