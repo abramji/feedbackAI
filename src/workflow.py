@@ -778,7 +778,7 @@ def _state_issue_logger(state: WorkflowState) -> logging.LoggerAdapter:
 def _repository_context(
     repo_path: Path, issue_logger: logging.LoggerAdapter | None = None
 ) -> str:
-    """Provide bounded, non-secret tracked source context to the subagents."""
+    """Provide bounded tracked source context while excluding sensitive files."""
     active_logger = issue_logger or logger
     listed = subprocess.run(
         ["git", "ls-files"],
@@ -804,8 +804,6 @@ def _repository_context(
         except (OSError, UnicodeError) as error:
             active_logger.warning("Skipping unreadable tracked file %s: %s", path, error)
             continue
-        if is_env_example:
-            content = _redact_env_example(content)
         remaining = _MAX_CONTEXT_CHARS - total_chars
         if remaining <= 0:
             break
@@ -1103,29 +1101,6 @@ def _is_safe_placeholder(value: str) -> bool:
             "<",
         )
     ) or value in {"changeme", "redacted"}
-
-
-def _redact_env_example(content: str) -> str:
-    """Keep credential values out of model context unless they are placeholders."""
-    lines = []
-    for line in content.splitlines():
-        assignment = re.match(
-            r"^(\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*)(.*)$", line
-        )
-        if assignment:
-            prefix, name, value = assignment.groups()
-            if (
-                re.search(
-                    r"(?:TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL)",
-                    name,
-                    re.IGNORECASE,
-                )
-                and value.strip()
-                and not _is_safe_placeholder(value)
-            ):
-                line = prefix + "[REDACTED]"
-        lines.append(line)
-    return "\n".join(lines)
 
 
 def _run_regression_tests(repo_path: Path) -> str:

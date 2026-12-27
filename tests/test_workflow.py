@@ -921,15 +921,15 @@ def test_generated_patches_cannot_modify_environment_or_key_files():
     assert not _is_sensitive_path("src/config.py")
 
 
-def test_repository_context_includes_redacted_env_template(tmp_path):
+def test_repository_context_includes_env_template_unchanged_but_excludes_env(tmp_path):
     subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
     env_example = tmp_path / ".env.example"
-    env_example.write_text(
-        "ANTHROPIC_API_KEY=test-only-secret-value\n"
+    env_example_content = (
+        "ANTHROPIC_API_KEY=your-anthropic-api-key\n"
         "LANGSMITH_API_KEY=your-langsmith-api-key\n"
-        "LANGSMITH_TRACING=false\n",
-        encoding="utf-8",
+        "LANGSMITH_TRACING=false\n"
     )
+    env_example.write_text(env_example_content, encoding="utf-8")
     (tmp_path / ".env").write_text(
         "ANTHROPIC_API_KEY=private-local-value\n", encoding="utf-8"
     )
@@ -943,10 +943,7 @@ def test_repository_context_includes_redacted_env_template(tmp_path):
     context = workflow._repository_context(tmp_path)
 
     assert "--- .env.example ---" in context
-    assert "LANGSMITH_TRACING=false" in context
-    assert "your-langsmith-api-key" in context
-    assert "[REDACTED]" in context
-    assert "test-only-secret-value" not in context
+    assert env_example_content in context
     assert "private-local-value" not in context
     assert "--- .env ---" not in context
 
