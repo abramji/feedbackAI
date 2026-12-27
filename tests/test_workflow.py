@@ -146,9 +146,9 @@ def test_graph_retries_execution_until_the_judge_approves(
     execution_patches = iter(
         [
             "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
-            "@@ -1 +1 @@\n-answer = 42\n+answer = 43\n",
+            "@@ -1 +1 @@\n-answer = 42\n+answer = 43  # →\n",
             "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
-            "@@ -1 +1 @@\n-answer = 43\n+answer = 44\n",
+            "@@ -1 +1 @@\n-answer = 43  # →\n+answer = 44\n",
         ]
     )
     judge_decisions = iter(
@@ -267,6 +267,7 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
     )
     plan_prompts = []
     execution_prompts = []
+    judge_calls = []
     plan_responses = iter(
         ["## Requirements\nThe response ended mid-sentence", complete_plan]
     )
@@ -285,6 +286,7 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
                 else valid_patch
             )
         if model == "judge":
+            judge_calls.append(prompt)
             return '{"approved":true,"feedback":"Looks good."}'
         raise AssertionError(f"Unexpected model: {model}")
 
@@ -324,6 +326,7 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
     assert result["attempt"] == 2
     assert result["approved"] is True
     assert len(execution_prompts) == 2
+    assert len(judge_calls) == 1
     assert (
         "Patch rejected: response contained no diff --git header."
         in execution_prompts[1]
@@ -412,12 +415,15 @@ def test_invoke_rejects_response_truncated_at_token_limit(monkeypatch):
                 git_commit_name="Agent",
                 git_commit_email="agent@example.invalid",
                 anthropic_max_tokens=2048,
+                anthropic_timeout_seconds=75,
             ),
             "system",
             "prompt",
         )
 
     assert init_kwargs["max_tokens_to_sample"] == 2048
+    assert init_kwargs["timeout"] == 75
+    assert init_kwargs["max_retries"] == 1
 
 
 def test_plan_retries_truncated_model_response(monkeypatch, tmp_path):

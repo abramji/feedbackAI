@@ -59,7 +59,9 @@ Detailed steps within the agent
   planning, execution, and judging. `JUDGE_MAX_LOOPS` is the maximum number of
   execution-and-judge cycles for an issue, including its first attempt.
   `ANTHROPIC_MAX_TOKENS` controls the output-token limit for subagent responses
-  and defaults to 8192.
+  and defaults to 8192. `ANTHROPIC_TIMEOUT_SECONDS` sets the request timeout
+  (default 180 seconds); one retry is allowed for transient failures. Logs
+  include elapsed time for each model call and regression-test run.
 - Start polling with `python agent.py`. The interval is in minutes; the default is
   60. For each eligible issue, the agent clones the repository into a temporary
   directory, writes its plan under `plans/`, runs a supported regression test command,

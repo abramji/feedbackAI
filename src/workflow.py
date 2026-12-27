@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -315,6 +316,7 @@ def build_workflow(settings: Settings):
             cwd=state["repo_path"],
             input=patch,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
         )
@@ -333,6 +335,7 @@ def build_workflow(settings: Settings):
             cwd=state["repo_path"],
             input=patch,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=False,
         )
@@ -345,7 +348,13 @@ def build_workflow(settings: Settings):
                 "test_result": "Patch could not be applied:\n" + _command_output(applied),
                 "implementation_applied": state.get("implementation_applied", False),
             }
+        test_started_at = time.perf_counter()
         test_result = _run_regression_tests(Path(state["repo_path"]))
+        issue_logger.info(
+            "Regression tests on attempt %d completed in %.1f seconds.",
+            attempt,
+            time.perf_counter() - test_started_at,
+        )
         if test_result.startswith("Regression tests passed"):
             issue_logger.info("Regression tests passed on attempt %d.", attempt)
         else:
@@ -363,6 +372,16 @@ def build_workflow(settings: Settings):
     def judge(state: WorkflowState) -> dict[str, Any]:
         issue_logger = _state_issue_logger(state)
         attempt = state["attempt"]
+        if not state.get("implementation_applied", False):
+            feedback = state.get(
+                "test_result", "Execution did not apply an implementation patch."
+            )
+            issue_logger.warning(
+                "Skipping judge review for attempt %d because no patch was applied.",
+                attempt,
+            )
+            return {"approved": False, "feedback": feedback}
+
         issue_logger.info("Judge review started for attempt %d.", attempt)
         response = _invoke(
             settings.judge_model,
@@ -468,12 +487,21 @@ def _invoke(model: str, settings: Settings, system: str, prompt: str) -> str:
     chat = ChatAnthropic(
         model=model,
         api_key=settings.anthropic_api_key,
-        max_retries=3,
+        max_retries=1,
         max_tokens_to_sample=settings.anthropic_max_tokens,
+        timeout=settings.anthropic_timeout_seconds,
     )
-    response = chat.invoke(
-        [SystemMessage(content=system), HumanMessage(content=prompt)]
-    )
+    started_at = time.perf_counter()
+    try:
+        response = chat.invoke(
+            [SystemMessage(content=system), HumanMessage(content=prompt)]
+        )
+    finally:
+        logger.info(
+            "Anthropic model %s call elapsed %.1f seconds.",
+            model,
+            time.perf_counter() - started_at,
+        )
     metadata = getattr(response, "response_metadata", {})
     if isinstance(metadata, dict) and metadata.get("stop_reason") == "max_tokens":
         raise _TruncatedModelResponse(
