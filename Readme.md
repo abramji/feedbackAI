@@ -62,8 +62,11 @@ Detailed steps within the agent
   Junior calls run sequentially with up to three calls per task. Oversized numbered
   steps with multiple peer bullets are split into smaller tasks. The execution lead
   confirms all plan tasks are represented before the aggregate changes are submitted
-  to the judge. A junior may report that an already-applied patch covers a task; the
-  execution lead still verifies that the full plan is represented.
+  to the judge. If a task exhausts its junior calls, the workflow continues with
+  remaining tasks and asks the execution lead to verify coverage and request any
+  needed follow-up; unconfirmed work is never sent to the judge. A junior may report
+  that an already-applied patch covers a task, but the execution lead still verifies
+  that the full plan is represented.
   `JUDGE_MAX_LOOPS` is the maximum number of execution-and-judge cycles for an issue,
   including its first attempt.
   `ANTHROPIC_MAX_TOKENS` controls the output-token limit for subagent responses

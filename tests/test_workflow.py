@@ -429,16 +429,21 @@ def test_junior_executes_numbered_steps_sequentially_before_judge_review(
     )
 
 
-def test_incomplete_junior_task_stops_after_three_calls_without_judge(
+def test_failed_junior_task_continues_to_remaining_tasks_and_lead(
     monkeypatch, tmp_path
 ):
     repository = tmp_path / "repository"
     repository.mkdir()
     source = repository / "app.py"
     source.write_text("value = 0\n", encoding="utf-8")
+    later_source = repository / "later.py"
+    later_source.write_text("later_value = 0\n", encoding="utf-8")
     subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
     subprocess.run(
-        ["git", "add", "app.py"], cwd=repository, check=True, capture_output=True
+        ["git", "add", "app.py", "later.py"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
     )
     subprocess.run(
         [
@@ -456,23 +461,61 @@ def test_incomplete_junior_task_stops_after_three_calls_without_judge(
         capture_output=True,
     )
     junior_prompts = []
+    execution_prompts = []
+    confirmations = iter(
+        [
+            '{"complete":false,"feedback":"Update app.py to set value to one."}',
+            '{"complete":true,"feedback":"Both tasks are covered."}',
+        ]
+    )
 
     def invoke(model, settings, system, prompt, **kwargs):
         if model == "eval":
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
             return (
-                "## Requirements\nChange the value.\n"
-                "## Implementation steps\n1. Update app.py.\n"
+                "## Requirements\nUpdate both values.\n"
+                "## Implementation steps\n"
+                "1. Update app.py.\n"
+                "2. Update later.py.\n"
                 "## Tests\nRun the regression suite.\n"
                 "<!-- PLAN COMPLETE -->"
             )
         if model == "junior":
             junior_prompts.append(prompt)
-            return "I could not produce a valid patch."
+            if len(junior_prompts) <= 3:
+                return "I could not produce a valid patch."
+            if len(junior_prompts) == 4:
+                return (
+                    "diff --git a/later.py b/later.py\n"
+                    "--- a/later.py\n"
+                    "+++ b/later.py\n"
+                    "@@ -1 +1 @@\n"
+                    "-later_value = 0\n"
+                    "+later_value = 1\n"
+                )
+            if len(junior_prompts) == 5:
+                return (
+                    "diff --git a/app.py b/app.py\n"
+                    "--- a/app.py\n"
+                    "+++ b/app.py\n"
+                    "@@ -1 +1 @@\n"
+                    "-value = 0\n"
+                    "+value = 1\n"
+                )
+        if model == "execution":
+            execution_prompts.append(prompt)
+            return next(confirmations)
+        if model == "judge":
+            return (
+                '{"approved":true,"feedback":"Looks good.",'
+                '"summary":"Updated both values."}'
+            )
         raise AssertionError(f"Unexpected model call: {model}")
 
     monkeypatch.setattr(workflow, "_invoke", invoke)
+    monkeypatch.setattr(workflow, "_run_regression_tests", lambda path: "passed")
+    monkeypatch.setattr(workflow, "_run_git", lambda *args, **kwargs: None)
     settings = Settings(
         github_token="token",
         github_assignee="assignee",
@@ -500,11 +543,14 @@ def test_incomplete_junior_task_stops_after_three_calls_without_judge(
         }
     )
 
-    assert len(junior_prompts) == 3
-    assert result["execution_complete"] is False
-    assert result["approved"] is False
-    assert "after 3 junior calls" in result["execution_feedback"]
-    assert source.read_text(encoding="utf-8") == "value = 0\n"
+    assert len(junior_prompts) == 5
+    assert result["execution_complete"] is True
+    assert result["approved"] is True
+    assert "Implementation step 2" in junior_prompts[3]
+    assert "Execution lead follow-up" in junior_prompts[4]
+    assert "Implementation step 1 exhausted 3 junior calls" in execution_prompts[0]
+    assert source.read_text(encoding="utf-8") == "value = 1\n"
+    assert later_source.read_text(encoding="utf-8") == "later_value = 1\n"
 
 
 def test_no_change_response_requires_prior_diff_and_lead_confirmation(
@@ -714,8 +760,10 @@ def test_stale_patch_feedback_includes_current_target_file_contents(tmp_path):
 
     assert feedback is not None
     assert "patch failed: src/tracing.py:3" in feedback
-    assert "current working-tree file: src/tracing.py" in feedback
-    assert "current = 3" in feedback
+    assert "current = 3" not in feedback
+    retry_context = workflow._patch_failure_context(repository, feedback)
+    assert "current working-tree file: src/tracing.py" in retry_context
+    assert "current = 3" in retry_context
     assert "Patch structure near line" not in feedback
     assert "do not reuse stale context" in feedback
     assert source.read_text(encoding="utf-8") == (
@@ -745,7 +793,7 @@ def test_patch_structure_diagnostic_omits_diff_content():
     assert "replacement line" not in diagnostic
 
 
-def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
+def test_incomplete_plan_and_stale_patch_are_recovered_before_approval(
     monkeypatch, tmp_path
 ):
     repository = tmp_path / "repository"
@@ -782,12 +830,12 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
         "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
         "@@ -1 +1 @@\n-answer = 42\n+answer = 43\n"
     )
-    malformed_patch = (
+    stale_patch = (
         "diff --git a/app.py b/app.py\n"
         "--- a/app.py\n"
         "+++ b/app.py\n"
-        "@@ malformed hunk @@\n"
-        "-answer = 42\n"
+        "@@ -1 +1 @@\n"
+        "-answer = 41\n"
         "+answer = 43\n"
     )
     plan_prompts = []
@@ -810,7 +858,7 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
         if model == "junior":
             execution_prompts.append(prompt)
             return (
-                malformed_patch
+                stale_patch
                 if len(execution_prompts) == 1
                 else valid_patch
             )
@@ -859,8 +907,9 @@ def test_incomplete_plan_and_missing_patch_are_recovered_before_approval(
     assert len(execution_prompts) == 2
     assert len(judge_calls) == 1
     assert "Patch rejected by git apply --check" in execution_prompts[1]
-    assert "Patch structure near line" in execution_prompts[1]
-    assert "@@ malformed hunk @@" in execution_prompts[1]
+    assert "current working-tree file: app.py" in execution_prompts[1]
+    assert "answer = 42" in execution_prompts[1]
+    assert "Patch structure near line" not in execution_prompts[1]
     assert source.read_text(encoding="utf-8") == "answer = 43\n"
 
 

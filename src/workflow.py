@@ -308,6 +308,7 @@ def build_workflow(settings: Settings):
         issue_logger.info("Execution attempt %d started.", attempt)
         plan_tasks = _implementation_tasks(state["plan"])
         completed_tasks = set(state.get("completed_task_indices", []))
+        task_failures: list[str] = []
         implementation_applied = state.get("implementation_applied", False)
 
         if state.get("execution_complete") and state.get("approved") is False:
@@ -335,6 +336,10 @@ def build_workflow(settings: Settings):
             nonlocal implementation_applied
             for junior_attempt in range(1, _MAX_JUNIOR_CALLS_PER_TASK + 1):
                 previous_diff = _git_diff(repo_path, issue_logger)
+                retry_feedback = task_feedback or state.get("execution_feedback") or ""
+                retry_file_context = _patch_failure_context(
+                    repo_path, retry_feedback, issue_logger
+                )
                 prompt = (
                     f"Issue:\n{_issue_text(state['issue'])}\n\n"
                     f"Approved plan:\n{state['plan']}\n\n"
@@ -346,7 +351,8 @@ def build_workflow(settings: Settings):
                     f"(address every actionable finding):\n"
                     f"{state.get('feedback') or '(none)'}\n\n"
                     f"Execution feedback from the previous call:\n"
-                    f"{task_feedback or state.get('execution_feedback') or '(none)'}\n\n"
+                    f"{retry_feedback or '(none)'}"
+                    f"{retry_file_context}\n\n"
                     "Implement only this task within the approved plan. Preserve other "
                     "valid changes. On judge-feedback tasks, correct every actionable "
                     "judge finding within the approved plan. Respond only with a "
@@ -431,21 +437,17 @@ def build_workflow(settings: Settings):
         for task_index, task_label, task_text in task_items:
             task_feedback = run_junior_task(task_label, task_text)
             if task_feedback:
-                execution_feedback = (
-                    f"{task_label} was not completed after "
-                    f"{_MAX_JUNIOR_CALLS_PER_TASK} junior calls: {task_feedback}"
+                task_failures.append(
+                    f"{task_label} exhausted {_MAX_JUNIOR_CALLS_PER_TASK} "
+                    f"junior calls: {task_feedback}"
                 )
-                issue_logger.error("%s", execution_feedback)
-                return {
-                    "attempt": attempt,
-                    "test_result": (
-                        "Regression tests were not run because execution was incomplete."
-                    ),
-                    "execution_feedback": execution_feedback,
-                    "execution_complete": False,
-                    "completed_task_indices": sorted(completed_tasks),
-                    "implementation_applied": implementation_applied,
-                }
+                issue_logger.warning(
+                    "%s failed after %d calls; continuing remaining tasks before "
+                    "execution-lead verification.",
+                    task_label,
+                    _MAX_JUNIOR_CALLS_PER_TASK,
+                )
+                continue
             if task_index is not None:
                 completed_tasks.add(task_index)
             issue_logger.info("Junior task %s completed.", task_label)
@@ -469,6 +471,8 @@ def build_workflow(settings: Settings):
                     f"{index + 1}. {task}"
                     for index, task in enumerate(plan_tasks)
                 )
+                + "\n\nJunior task attempts requiring verification:\n"
+                + ("\n".join(task_failures) or "(none)")
                 + "\n\nCurrent diff:\n"
                 + diff
                 + "\n\nRegression test result:\n"
@@ -511,25 +515,26 @@ def build_workflow(settings: Settings):
                 + confirmation_feedback,
             )
             if task_feedback:
-                execution_feedback = (
-                    "Junior follow-up for execution-lead findings was not completed: "
-                    + task_feedback
+                task_failures.append(
+                    "Execution-lead follow-up exhausted "
+                    f"{_MAX_JUNIOR_CALLS_PER_TASK} junior calls: {task_feedback}"
                 )
-                return {
-                    "attempt": attempt,
-                    "test_result": (
-                        "Regression tests were not rerun because execution was incomplete."
-                    ),
-                    "execution_feedback": execution_feedback,
-                    "execution_complete": False,
-                    "completed_task_indices": sorted(completed_tasks),
-                    "implementation_applied": implementation_applied,
-                }
+                issue_logger.warning(
+                    "Execution-lead follow-up failed after %d calls; retrying "
+                    "verification.",
+                    _MAX_JUNIOR_CALLS_PER_TASK,
+                )
+                continue
             test_result = _run_regression_tests(repo_path)
 
         execution_feedback = (
             f"Execution lead did not confirm completion after "
             f"{_MAX_EXECUTION_CONFIRMATIONS} confirmation(s)."
+            + (
+                "\nJunior task issues:\n" + "\n".join(task_failures)
+                if task_failures
+                else ""
+            )
         )
         issue_logger.error("%s", execution_feedback)
         return {
@@ -1055,10 +1060,9 @@ def _apply_execution_patch(
             "Patch rejected by git apply --check:\n"
             + check_error
             + syntax_diagnostic
-            + _patch_failure_context(repo_path, check_error, issue_logger)
             + "\nThe patch was not applied. Rebuild it against the current "
-            "working-tree file contents shown above; do not reuse stale context "
-            "from HEAD or an earlier attempt."
+            "working-tree file contents; do not reuse stale context from HEAD or "
+            "an earlier attempt."
         )
 
     applied = subprocess.run(
