@@ -157,6 +157,7 @@ def test_graph_retries_execution_until_the_judge_approves(
             '{"approved":true,"feedback":"Requirements met."}',
         ]
     )
+    execution_prompts = []
 
     def invoke(model, *args, **kwargs):
         if model == "eval":
@@ -169,6 +170,7 @@ def test_graph_retries_execution_until_the_judge_approves(
                 "<!-- PLAN COMPLETE -->"
             )
         if model == "execution":
+            execution_prompts.append(args[2])
             return next(execution_patches)
         if model == "judge":
             return next(judge_decisions)
@@ -210,6 +212,10 @@ def test_graph_retries_execution_until_the_judge_approves(
     assert result["attempt"] == 2
     assert result["approved"] is True
     assert result["branch"] == "agent/issue-7"
+    assert len(execution_prompts) == 2
+    assert "Judge feedback from the previous attempt" in execution_prompts[1]
+    assert "JUDGE_FEEDBACK_SECRET" in execution_prompts[1]
+    assert "correct every actionable judge finding" in execution_prompts[1]
     assert source.read_text(encoding="utf-8") == "answer = 44\n"
     assert git_commands[-1] == ["push", "--set-upstream", "origin", "agent/issue-7"]
     assert "[owner/repo#7] Evaluation started." in caplog.text
