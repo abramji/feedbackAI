@@ -334,18 +334,9 @@ def test_junior_executes_numbered_steps_sequentially_before_judge_review(
             "@@ -1 +1 @@\n-first_value = 0\n+first_value = 1\n",
             "diff --git a/second.py b/second.py\n--- a/second.py\n+++ b/second.py\n"
             "@@ -1 +1 @@\n-second_value = 0\n+second_value = 2\n",
-            "diff --git a/second.py b/second.py\n--- a/second.py\n+++ b/second.py\n"
-            "@@ -1 +1,2 @@\n second_value = 2\n+confirmation_marker = True\n",
-        ]
-    )
-    confirmations = iter(
-        [
-            '{"complete":false,"feedback":"Add a confirmation marker to second.py."}',
-            '{"complete":true,"feedback":"All plan tasks are represented."}',
         ]
     )
     junior_prompts = []
-    lead_prompts = []
     call_order = []
     judge_prompts = []
 
@@ -366,10 +357,6 @@ def test_junior_executes_numbered_steps_sequentially_before_judge_review(
             call_order.append("junior")
             junior_prompts.append(prompt)
             return next(junior_patches)
-        if model == "execution":
-            call_order.append("execution lead")
-            lead_prompts.append(prompt)
-            return next(confirmations)
         if model == "judge":
             call_order.append("judge")
             judge_prompts.append(prompt)
@@ -408,37 +395,18 @@ def test_junior_executes_numbered_steps_sequentially_before_judge_review(
 
     assert result["execution_complete"] is True
     assert result["approved"] is True
-    assert len(junior_prompts) == 3
+    assert len(junior_prompts) == 2
     assert "Implementation task 1 of 2" in junior_prompts[0]
     assert "Implementation task 2 of 2" in junior_prompts[1]
     assert "first_value = 1" in junior_prompts[1]
-    assert "Execution lead follow-up" in junior_prompts[2]
-    assert "Add a confirmation marker" in junior_prompts[2]
-    assert len(lead_prompts) == 2
-    assert (
-        "Completed plan tasks:\nExecution task 1 of 2:\n1. Update first.py."
-        in lead_prompts[0]
-    )
-    assert "Execution task 2 of 2:\n2. Update second.py." in lead_prompts[0]
-    assert "Plan tasks not marked complete:\n(none)" in lead_prompts[0]
-    assert "--- first.py ---\nfirst_value = 1" in lead_prompts[0]
-    assert "--- second.py ---\nsecond_value = 2" in lead_prompts[0]
-    assert call_order == [
-        "junior",
-        "junior",
-        "execution lead",
-        "junior",
-        "execution lead",
-        "judge",
-    ]
-    assert "confirmation_marker = True" in judge_prompts[0]
+    assert call_order == ["junior", "junior", "judge"]
+    assert "first_value = 1" in judge_prompts[0]
+    assert "second_value = 2" in judge_prompts[0]
     assert first_source.read_text(encoding="utf-8") == "first_value = 1\n"
-    assert second_source.read_text(encoding="utf-8") == (
-        "second_value = 2\nconfirmation_marker = True\n"
-    )
+    assert second_source.read_text(encoding="utf-8") == "second_value = 2\n"
 
 
-def test_failed_junior_task_continues_to_remaining_tasks_and_lead(
+def test_failed_junior_task_is_reported_to_judge_and_can_be_retried(
     monkeypatch, tmp_path
 ):
     repository = tmp_path / "repository"
@@ -470,11 +438,13 @@ def test_failed_junior_task_continues_to_remaining_tasks_and_lead(
         capture_output=True,
     )
     junior_prompts = []
-    execution_prompts = []
-    confirmations = iter(
+    judge_prompts = []
+    judge_responses = iter(
         [
-            '{"complete":false,"feedback":"Update app.py to set value to one."}',
-            '{"complete":true,"feedback":"Both tasks are covered."}',
+            '{"approved":false,"feedback":"Update app.py to set value to one.",'
+            '"summary":"The value update is missing."}',
+            '{"approved":true,"feedback":"Looks good.",'
+            '"summary":"Updated both values."}',
         ]
     )
 
@@ -513,14 +483,9 @@ def test_failed_junior_task_continues_to_remaining_tasks_and_lead(
                     "-value = 0\n"
                     "+value = 1\n"
                 )
-        if model == "execution":
-            execution_prompts.append(prompt)
-            return next(confirmations)
         if model == "judge":
-            return (
-                '{"approved":true,"feedback":"Looks good.",'
-                '"summary":"Updated both values."}'
-            )
+            judge_prompts.append(prompt)
+            return next(judge_responses)
         raise AssertionError(f"Unexpected model call: {model}")
 
     monkeypatch.setattr(workflow, "_invoke", invoke)
@@ -557,23 +522,16 @@ def test_failed_junior_task_continues_to_remaining_tasks_and_lead(
     assert result["execution_complete"] is True
     assert result["approved"] is True
     assert "Implementation task 2 of 2" in junior_prompts[3]
-    assert "Execution lead follow-up" in junior_prompts[4]
-    assert "Implementation task 1 of 2 exhausted 3 junior calls" in execution_prompts[0]
-    completed_tasks = execution_prompts[0].split(
-        "Completed plan tasks:\n", 1
-    )[1].split("\n\nPlan tasks not marked complete:", 1)[0]
-    incomplete_tasks = execution_prompts[0].split(
-        "Plan tasks not marked complete:\n", 1
-    )[1].split("\n\nJunior task attempts requiring verification:", 1)[0]
-    assert "Execution task 2 of 2:\n2. Update later.py." in completed_tasks
-    assert "Execution task 1 of 2:\n1. Update app.py." not in completed_tasks
-    assert "Execution task 1 of 2:\n1. Update app.py." in incomplete_tasks
-    assert "Execution task 2 of 2:\n2. Update later.py." not in incomplete_tasks
+    assert "Judge feedback" in junior_prompts[4]
+    assert len(judge_prompts) == 2
+    assert "Implementation task 1 of 2 exhausted 3 junior calls" in judge_prompts[0]
+    assert "Patch rejected" in judge_prompts[0]
+    assert "execution-lead" not in "\n".join(judge_prompts).lower()
     assert source.read_text(encoding="utf-8") == "value = 1\n"
     assert later_source.read_text(encoding="utf-8") == "later_value = 1\n"
 
 
-def test_no_change_response_requires_prior_diff_and_lead_confirmation(
+def test_no_change_responses_are_checked_by_judge_before_approval(
     monkeypatch, tmp_path
 ):
     repository = tmp_path / "repository"
@@ -611,13 +569,20 @@ def test_no_change_response_requires_prior_diff_and_lead_confirmation(
     junior_responses = iter(
         [
             "NO_CHANGES_NEEDED: This task is already complete.",
+            "NO_CHANGES_NEEDED: The second task is already satisfied.",
             patch,
-            "NO_CHANGES_NEEDED: The existing patch implements this task.",
         ]
     )
     junior_prompts = []
-    lead_prompts = []
-    lead_systems = []
+    judge_prompts = []
+    judge_responses = iter(
+        [
+            '{"approved":false,"feedback":"Set value to one.",'
+            '"summary":"No changes were present."}',
+            '{"approved":true,"feedback":"Looks good.",'
+            '"summary":"Set the value to one."}',
+        ]
+    )
 
     def invoke(model, settings, system, prompt, **kwargs):
         if model == "eval":
@@ -635,15 +600,9 @@ def test_no_change_response_requires_prior_diff_and_lead_confirmation(
         if model == "junior":
             junior_prompts.append(prompt)
             return next(junior_responses)
-        if model == "execution":
-            lead_prompts.append(prompt)
-            lead_systems.append(system)
-            return '{"complete":true,"feedback":"Both tasks are covered."}'
         if model == "judge":
-            return (
-                '{"approved":true,"feedback":"Looks good.",'
-                '"summary":"Set the value to one."}'
-            )
+            judge_prompts.append(prompt)
+            return next(judge_responses)
         raise AssertionError(f"Unexpected model: {model}")
 
     monkeypatch.setattr(workflow, "_invoke", invoke)
@@ -679,9 +638,13 @@ def test_no_change_response_requires_prior_diff_and_lead_confirmation(
     assert result["execution_complete"] is True
     assert result["approved"] is True
     assert len(junior_prompts) == 3
-    assert "No-change response rejected" in junior_prompts[1]
-    assert len(lead_prompts) == 1
-    assert "including each decomposed subtask" in lead_systems[0]
+    assert "Implementation task 1 of 2" in junior_prompts[0]
+    assert "Implementation task 2 of 2" in junior_prompts[1]
+    assert "Judge feedback" in junior_prompts[2]
+    assert len(judge_prompts) == 2
+    assert "diff --git a/app.py" not in judge_prompts[0]
+    assert "--- app.py ---\nvalue = 0" in judge_prompts[0]
+    assert "Set value to one." in judge_prompts[1]
     assert source.read_text(encoding="utf-8") == "value = 1\n"
 
 
@@ -925,9 +888,7 @@ def test_incomplete_plan_and_stale_patch_are_recovered_before_approval(
     assert plan_token_limits == [16384, 16384]
     assert "`Total tasks: N`" in plan_systems[0]
     assert "small, independently verifiable" in plan_systems[0]
-    assert "make junior-developer and execution-lead tracing separate tasks" in (
-        plan_systems[0]
-    )
+    assert "do not plan a separate execution-lead review" in plan_systems[0]
     assert "previous plan was rejected" in plan_prompts[1]
     assert "<!-- PLAN COMPLETE -->" not in saved_plan
     assert result["attempt"] == 1
@@ -1100,7 +1061,6 @@ def test_truncation_retries_use_focused_context_and_configured_output_limit(
     )
 
     junior_attempts = []
-    execution_limits = []
 
     def invoke(model, settings, system, prompt, **kwargs):
         if model == "eval":
@@ -1128,9 +1088,6 @@ def test_truncation_retries_use_focused_context_and_configured_output_limit(
                 "-value = 0\n"
                 "+value = 1\n"
             )
-        if model == "execution":
-            execution_limits.append(kwargs["max_tokens"])
-            return '{"complete":true,"feedback":"The task is satisfied."}'
         if model == "judge":
             return (
                 '{"approved":true,"feedback":"Looks good.",'
@@ -1172,7 +1129,6 @@ def test_truncation_retries_use_focused_context_and_configured_output_limit(
     assert result["execution_complete"] is True
     assert result["approved"] is True
     assert [limit for _, limit in junior_attempts] == [65536, 65536]
-    assert execution_limits == [65536]
     retry_prompt = junior_attempts[1][0]
     assert "Approved plan task:" in retry_prompt
     assert "Approved plan:\n" not in retry_prompt

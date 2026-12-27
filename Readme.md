@@ -60,16 +60,17 @@ Detailed steps within the agent
   creates `agent:in-progress` labels while working and excludes agent-managed issues
   from later polls.
 - The workflow uses Anthropic models configured independently for evaluation,
-  planning, execution, junior development, and judging. `JUNIOR_DEV_MODEL` selects
-  the model used to implement each plan task and defaults to `EXECUTION_MODEL`.
-  Junior calls run sequentially with up to three calls per task. Oversized numbered
-  steps with multiple peer bullets are split into smaller tasks. The execution lead
-  confirms all plan tasks are represented before the aggregate changes are submitted
-  to the judge. If a task exhausts its junior calls, the workflow continues with
-  remaining tasks and asks the execution lead to verify coverage and request any
-  needed follow-up; unconfirmed work is never sent to the judge. A junior may report
-  that an already-applied patch covers a task, but the execution lead still verifies
-  that the full plan is represented.
+  planning, junior development, and judging. `JUNIOR_DEV_MODEL` selects the model
+  used to implement each plan task and defaults to `EXECUTION_MODEL`. Plans declare
+  their total executable task count; the agent validates that count and reports
+  progress as `Implementation task X of Y`. Junior calls run sequentially with up
+  to three calls per task, and oversized numbered steps with multiple peer bullets
+  are split into smaller tasks.
+- After implementation attempts and regression tests, the current changes and any
+  junior-task errors go directly to the judge. There is no separate execution-lead
+  review. The judge independently checks the plan against the actual diff and tests,
+  and can request a bounded retry. A junior's no-change response is only a claim:
+  the judge still verifies the working tree and does not approve missing changes.
   `JUDGE_MAX_LOOPS` is the maximum number of execution-and-judge cycles for an issue,
   including its first attempt.
   `ANTHROPIC_MAX_TOKENS` controls the output-token limit for subagent responses
