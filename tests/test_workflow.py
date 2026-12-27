@@ -222,7 +222,7 @@ def test_graph_retries_execution_until_the_judge_approves(
         if model == "plan":
             return (
                 "## Requirements\nPLAN_RESPONSE_SECRET\n"
-                "## Implementation steps\n1. Update the answer.\n"
+                "## Implementation steps\nTotal tasks: 1\n1. Update the answer.\n"
                 "## Tests\nRun the regression suite.\n"
                 "<!-- PLAN COMPLETE -->"
             )
@@ -356,6 +356,7 @@ def test_junior_executes_numbered_steps_sequentially_before_judge_review(
             return (
                 "## Requirements\nUpdate both values.\n"
                 "## Implementation steps\n"
+                "Total tasks: 2\n"
                 "1. Update first.py.\n   Set first_value to 1.\n"
                 "2. Update second.py.\n   Set second_value to 2.\n"
                 "## Tests\nRun the regression suite.\n"
@@ -408,17 +409,17 @@ def test_junior_executes_numbered_steps_sequentially_before_judge_review(
     assert result["execution_complete"] is True
     assert result["approved"] is True
     assert len(junior_prompts) == 3
-    assert "Implementation step 1" in junior_prompts[0]
-    assert "Implementation step 2" in junior_prompts[1]
+    assert "Implementation task 1 of 2" in junior_prompts[0]
+    assert "Implementation task 2 of 2" in junior_prompts[1]
     assert "first_value = 1" in junior_prompts[1]
     assert "Execution lead follow-up" in junior_prompts[2]
     assert "Add a confirmation marker" in junior_prompts[2]
     assert len(lead_prompts) == 2
     assert (
-        "Completed plan tasks:\nExecution task 1:\n1. Update first.py."
+        "Completed plan tasks:\nExecution task 1 of 2:\n1. Update first.py."
         in lead_prompts[0]
     )
-    assert "Execution task 2:\n2. Update second.py." in lead_prompts[0]
+    assert "Execution task 2 of 2:\n2. Update second.py." in lead_prompts[0]
     assert "Plan tasks not marked complete:\n(none)" in lead_prompts[0]
     assert "--- first.py ---\nfirst_value = 1" in lead_prompts[0]
     assert "--- second.py ---\nsecond_value = 2" in lead_prompts[0]
@@ -484,6 +485,7 @@ def test_failed_junior_task_continues_to_remaining_tasks_and_lead(
             return (
                 "## Requirements\nUpdate both values.\n"
                 "## Implementation steps\n"
+                "Total tasks: 2\n"
                 "1. Update app.py.\n"
                 "2. Update later.py.\n"
                 "## Tests\nRun the regression suite.\n"
@@ -554,19 +556,19 @@ def test_failed_junior_task_continues_to_remaining_tasks_and_lead(
     assert len(junior_prompts) == 5
     assert result["execution_complete"] is True
     assert result["approved"] is True
-    assert "Implementation step 2" in junior_prompts[3]
+    assert "Implementation task 2 of 2" in junior_prompts[3]
     assert "Execution lead follow-up" in junior_prompts[4]
-    assert "Implementation step 1 exhausted 3 junior calls" in execution_prompts[0]
+    assert "Implementation task 1 of 2 exhausted 3 junior calls" in execution_prompts[0]
     completed_tasks = execution_prompts[0].split(
         "Completed plan tasks:\n", 1
     )[1].split("\n\nPlan tasks not marked complete:", 1)[0]
     incomplete_tasks = execution_prompts[0].split(
         "Plan tasks not marked complete:\n", 1
     )[1].split("\n\nJunior task attempts requiring verification:", 1)[0]
-    assert "Execution task 2:\n2. Update later.py." in completed_tasks
-    assert "Execution task 1:\n1. Update app.py." not in completed_tasks
-    assert "Execution task 1:\n1. Update app.py." in incomplete_tasks
-    assert "Execution task 2:\n2. Update later.py." not in incomplete_tasks
+    assert "Execution task 2 of 2:\n2. Update later.py." in completed_tasks
+    assert "Execution task 1 of 2:\n1. Update app.py." not in completed_tasks
+    assert "Execution task 1 of 2:\n1. Update app.py." in incomplete_tasks
+    assert "Execution task 2 of 2:\n2. Update later.py." not in incomplete_tasks
     assert source.read_text(encoding="utf-8") == "value = 1\n"
     assert later_source.read_text(encoding="utf-8") == "later_value = 1\n"
 
@@ -624,6 +626,7 @@ def test_no_change_response_requires_prior_diff_and_lead_confirmation(
             return (
                 "## Requirements\nSet the value to one.\n"
                 "## Implementation steps\n"
+                "Total tasks: 2\n"
                 "1. Update app.py to set value to one.\n"
                 "2. Verify app.py has value set to one.\n"
                 "## Tests\nRun the regression suite.\n"
@@ -840,7 +843,7 @@ def test_incomplete_plan_and_stale_patch_are_recovered_before_approval(
 
     complete_plan = (
         "## Requirements\nImplement the requested behavior.\n"
-        "## Implementation steps\n1. Update app.py.\n"
+        "## Implementation steps\nTotal tasks: 1\n1. Update app.py.\n"
         "## Tests\nRun the regression suite.\n"
         "<!-- PLAN COMPLETE -->"
     )
@@ -857,6 +860,7 @@ def test_incomplete_plan_and_stale_patch_are_recovered_before_approval(
         "+answer = 43\n"
     )
     plan_prompts = []
+    plan_systems = []
     execution_prompts = []
     judge_calls = []
     plan_token_limits = []
@@ -869,6 +873,7 @@ def test_incomplete_plan_and_stale_patch_are_recovered_before_approval(
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
             plan_prompts.append(prompt)
+            plan_systems.append(system)
             plan_token_limits.append(kwargs["max_tokens"])
             return next(plan_responses)
         if model == "execution":
@@ -918,6 +923,8 @@ def test_incomplete_plan_and_stale_patch_are_recovered_before_approval(
     saved_plan = (repository / "plans" / "issue-13.md").read_text(encoding="utf-8")
     assert len(plan_prompts) == 2
     assert plan_token_limits == [16384, 16384]
+    assert "`Total tasks: N`" in plan_systems[0]
+    assert "small, independently verifiable" in plan_systems[0]
     assert "previous plan was rejected" in plan_prompts[1]
     assert "<!-- PLAN COMPLETE -->" not in saved_plan
     assert result["attempt"] == 1
@@ -1057,7 +1064,7 @@ def test_invoke_accepts_a_role_specific_token_limit(monkeypatch):
     assert init_kwargs["max_tokens_to_sample"] == 16384
 
 
-def test_junior_truncation_retry_uses_focused_context_and_smaller_output_limit(
+def test_truncation_retries_use_focused_context_and_configured_output_limit(
     monkeypatch, tmp_path
 ):
     repository = tmp_path / "repository"
@@ -1090,6 +1097,7 @@ def test_junior_truncation_retry_uses_focused_context_and_smaller_output_limit(
     )
 
     junior_attempts = []
+    execution_limits = []
 
     def invoke(model, settings, system, prompt, **kwargs):
         if model == "eval":
@@ -1098,6 +1106,7 @@ def test_junior_truncation_retry_uses_focused_context_and_smaller_output_limit(
             return (
                 "## Requirements\nSet the value to one.\n"
                 "## Implementation steps\n"
+                "Total tasks: 1\n"
                 "1. Update app.py to set value to one.\n"
                 "## Tests\nRun the regression suite.\n"
                 "<!-- PLAN COMPLETE -->"
@@ -1117,6 +1126,7 @@ def test_junior_truncation_retry_uses_focused_context_and_smaller_output_limit(
                 "+value = 1\n"
             )
         if model == "execution":
+            execution_limits.append(kwargs["max_tokens"])
             return '{"complete":true,"feedback":"The task is satisfied."}'
         if model == "judge":
             return (
@@ -1141,7 +1151,7 @@ def test_junior_truncation_retry_uses_focused_context_and_smaller_output_limit(
         judge_max_loops=2,
         git_commit_name="Agent",
         git_commit_email="agent@example.invalid",
-        execution_max_tokens=32768,
+        execution_max_tokens=65536,
     )
 
     result = workflow.build_workflow(settings).invoke(
@@ -1158,7 +1168,8 @@ def test_junior_truncation_retry_uses_focused_context_and_smaller_output_limit(
 
     assert result["execution_complete"] is True
     assert result["approved"] is True
-    assert [limit for _, limit in junior_attempts] == [32768, 8192]
+    assert [limit for _, limit in junior_attempts] == [65536, 65536]
+    assert execution_limits == [65536]
     retry_prompt = junior_attempts[1][0]
     assert "Approved plan task:" in retry_prompt
     assert "Approved plan:\n" not in retry_prompt
@@ -1239,6 +1250,25 @@ def test_implementation_tasks_split_peer_bullets_into_focused_subtasks():
     assert "Wrap calls in traceable spans." in tasks[1]
     assert "Record token usage." in tasks[2]
     assert tasks[3] == "6. Add focused tracing tests."
+
+
+def test_plan_task_total_must_match_executor_task_count():
+    plan = (
+        "## Requirements\nImplement two independent changes.\n"
+        "## Implementation steps\n"
+        "Total tasks: 3\n"
+        "1. Update the implementation.\n"
+        "  - Change the model call.\n"
+        "  - Add the trace metadata.\n"
+        "2. Add regression tests.\n"
+        "## Tests\nRun the workflow tests.\n"
+        "<!-- PLAN COMPLETE -->"
+    )
+
+    assert len(workflow._implementation_tasks(plan)) == 3
+    assert workflow._validate_plan(plan)
+    with pytest.raises(ValueError, match="declares 4 tasks, but the executor extracts 3"):
+        workflow._validate_plan(plan.replace("Total tasks: 3", "Total tasks: 4"))
 
 
 def test_missing_patch_feedback_tells_junior_to_return_a_diff(tmp_path):

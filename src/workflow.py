@@ -58,9 +58,7 @@ _SENSITIVE_SUFFIXES = {".cer", ".crt", ".key", ".pem", ".p12", ".pfx"}
 _PLAN_COMPLETE_MARKER = "<!-- PLAN COMPLETE -->"
 _MAX_PLAN_ATTEMPTS = 3
 _MAX_JUNIOR_CALLS_PER_TASK = 3
-_JUNIOR_TRUNCATION_RETRY_MAX_TOKENS = 8_192
 _MAX_EXECUTION_CONFIRMATIONS = 3
-_EXECUTION_CONFIRMATION_MAX_TOKENS = 2048
 
 
 class _TruncatedModelResponse(ValueError):
@@ -248,10 +246,13 @@ def build_workflow(settings: Settings):
                     "sections: `## Requirements`, `## Implementation steps`, and `## Tests`. "
                     "Keep the plan under 1,000 words. Enumerate every requirement, then give "
                     "only the necessary implementation steps and specific regression tests. "
-                    "Format Implementation steps as a top-level numbered list of small, "
-                    "independent tasks, each suitable for one focused patch. Split "
-                    "independently implementable changes into separate numbered tasks; "
-                    "use nested bullets only for supporting details. "
+                    "Under `## Implementation steps`, begin with exactly one line "
+                    "`Total tasks: N`, where N is the exact number of executable tasks "
+                    "the executor will run. Make each task small, independently verifiable, "
+                    "and suitable for one focused patch. Put each independently "
+                    "implementable change in its own numbered task; use nested bullets "
+                    "only for supporting details. Count any peer bullets that the executor "
+                    "will split as separate tasks when setting N. "
                     "Do not repeat repository details or claim tests have been run. Finish "
                     "with the exact final line "
                     f"`{_PLAN_COMPLETE_MARKER}` only after all sections are complete.",
@@ -288,6 +289,10 @@ def build_workflow(settings: Settings):
             issue_logger.error("%s", reason)
             return {"action": "block", "reason": reason}
 
+        issue_logger.info(
+            "Plan contains %d executable task(s).",
+            len(_implementation_tasks(plan_text)),
+        )
         plan_path = Path(state["repo_path"]) / "plans" / (
             f"issue-{state['issue']['number']}.md"
         )
@@ -325,8 +330,13 @@ def build_workflow(settings: Settings):
                 )
             ]
         else:
+            total_tasks = len(plan_tasks)
             task_items = [
-                (index, f"Implementation step {index + 1}", task)
+                (
+                    index,
+                    f"Implementation task {index + 1} of {total_tasks}",
+                    task,
+                )
                 for index, task in enumerate(plan_tasks)
                 if index not in completed_tasks
             ]
@@ -355,10 +365,7 @@ def build_workflow(settings: Settings):
                         issue_logger,
                     )
                     current_changes = _summarize_diff(previous_diff)
-                    output_limit = min(
-                        settings.execution_max_tokens,
-                        _JUNIOR_TRUNCATION_RETRY_MAX_TOKENS,
-                    )
+                    output_limit = settings.execution_max_tokens
                     truncation_guidance = (
                         "\n\nThe previous response exceeded the output limit. "
                         "Implement only the assigned task, using the smallest "
@@ -494,11 +501,12 @@ def build_workflow(settings: Settings):
                 repo_path, state["plan"], diff, issue_logger
             )
             completed_task_details = "\n".join(
-                f"Execution task {index + 1}:\n{plan_tasks[index]}"
+                f"Execution task {index + 1} of {len(plan_tasks)}:\n"
+                f"{plan_tasks[index]}"
                 for index in sorted(completed_tasks)
             )
             incomplete_task_details = "\n".join(
-                f"Execution task {index + 1}:\n{task}"
+                f"Execution task {index + 1} of {len(plan_tasks)}:\n{task}"
                 for index, task in enumerate(plan_tasks)
                 if index not in completed_tasks
             )
@@ -528,7 +536,7 @@ def build_workflow(settings: Settings):
                 + repository_evidence
                 + "\n\nRegression test result:\n"
                 + test_result,
-                max_tokens=_EXECUTION_CONFIRMATION_MAX_TOKENS,
+                max_tokens=settings.execution_max_tokens,
             )
             confirmation_result = _parse_json(confirmation_response)
             confirmed = confirmation_result.get("complete")
@@ -798,9 +806,38 @@ def _validate_plan(response: str) -> str:
             "plan must include non-empty Requirements, Implementation steps, "
             "and Tests sections"
         )
-    if not _implementation_tasks(plan):
+    task_count = len(_implementation_tasks(plan))
+    if not task_count:
         raise ValueError("Implementation steps must be a top-level numbered task list.")
+    declared_task_count = _declared_plan_task_count(plan)
+    if declared_task_count != task_count:
+        raise ValueError(
+            f"plan declares {declared_task_count} tasks, but the executor extracts "
+            f"{task_count}"
+        )
     return plan
+
+
+def _declared_plan_task_count(plan: str) -> int:
+    """Read the required total task count from the Implementation steps section."""
+    in_steps = False
+    counts: list[int] = []
+    for line in plan.splitlines():
+        heading = line.strip().lower()
+        if heading == "## implementation steps":
+            in_steps = True
+            continue
+        if in_steps and line.startswith("## "):
+            break
+        if in_steps:
+            match = re.fullmatch(r"\s*Total tasks:\s*(\d+)\s*", line, re.IGNORECASE)
+            if match:
+                counts.append(int(match.group(1)))
+    if len(counts) != 1:
+        raise ValueError(
+            "Implementation steps must declare exactly one `Total tasks: N` line."
+        )
+    return counts[0]
 
 
 def _implementation_tasks(plan: str) -> list[str]:
