@@ -1,5 +1,6 @@
 """Focused tests for parsing structured subagent responses."""
 
+import json
 import logging
 import subprocess
 from pathlib import Path
@@ -10,6 +11,52 @@ import pytest
 import src.workflow as workflow
 from src.config import Settings
 from src.workflow import _is_sensitive_path, _parse_json, _sensitive_patch_paths
+
+
+def _judge_response(
+    approved,
+    requirement_ids=("AC-1",),
+    unmet_ids=(),
+    finding_description="A requirement is incomplete.",
+    required_change="Complete the requirement and verify it with a regression test.",
+    summary="Requirements reviewed.",
+):
+    checks = [
+        {
+            "id": requirement_id,
+            "status": "unmet" if requirement_id in unmet_ids else "met",
+            "evidence": f"Evidence reviewed for {requirement_id}.",
+        }
+        for requirement_id in requirement_ids
+    ]
+    findings = [
+        {
+            "id": f"F-{index}",
+            "requirement_id": requirement_id,
+            "description": (
+                finding_description.get(requirement_id, "A requirement is incomplete.")
+                if isinstance(finding_description, dict)
+                else finding_description
+            ),
+            "required_change": (
+                required_change.get(
+                    requirement_id,
+                    "Complete the requirement and verify it with a regression test.",
+                )
+                if isinstance(required_change, dict)
+                else required_change
+            ),
+        }
+        for index, requirement_id in enumerate(unmet_ids, start=1)
+    ]
+    return json.dumps(
+        {
+            "approved": approved,
+            "requirement_checks": checks,
+            "findings": findings,
+            "summary": summary,
+        }
+    )
 
 
 def test_unapproved_work_is_reported_with_plan_and_change_summary(monkeypatch):
@@ -178,7 +225,7 @@ def test_graph_retries_execution_until_the_judge_approves(
     repository = tmp_path / "repository"
     repository.mkdir()
     source = repository / "app.py"
-    source.write_text("answer = 42\n", encoding="utf-8")
+    source.write_bytes(b'answer = 42\nmode = "old"\nkeep = True\n')
     subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
     subprocess.run(
         ["git", "add", "app.py"], cwd=repository, check=True, capture_output=True
@@ -201,16 +248,31 @@ def test_graph_retries_execution_until_the_judge_approves(
     execution_patches = iter(
         [
             "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
-            "@@ -1 +1 @@\n-answer = 42\n+answer = 43  # →\n",
+            "@@ -1,3 +1,3 @@\n-answer = 42\n+answer = 43  # →\n mode = \"old\"\n keep = True\n",
             "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
-            "@@ -1 +1 @@\n-answer = 43  # →\n+answer = 44\n",
+            "@@ -1,3 +1,3 @@\n-answer = 43  # →\n+answer = 44\n-mode = \"old\"\n+mode = \"new\"\n keep = True\n",
         ]
     )
     judge_decisions = iter(
         [
-            '{"approved":false,"feedback":"JUDGE_FEEDBACK_SECRET"}',
-            '{"approved":true,"feedback":"Requirements met.",'
-            '"summary":"Updated the answer value to 44."}',
+            _judge_response(
+                False,
+                requirement_ids=("AC-1", "AC-2"),
+                unmet_ids=("AC-1", "AC-2"),
+                finding_description={
+                    "AC-1": "JUDGE_FEEDBACK_SECRET: answer is not 44.",
+                    "AC-2": "Mode is still old.",
+                },
+                required_change={
+                    "AC-1": "Set answer to 44.",
+                    "AC-2": "Set mode to new.",
+                },
+            ),
+            _judge_response(
+                True,
+                requirement_ids=("AC-1", "AC-2"),
+                summary="Updated the answer value to 44.",
+            ),
         ]
     )
     execution_prompts = []
@@ -221,9 +283,12 @@ def test_graph_retries_execution_until_the_judge_approves(
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
             return (
-                "## Requirements\nPLAN_RESPONSE_SECRET\n"
-                "## Implementation steps\nTotal tasks: 1\n1. Update the answer.\n"
-                "## Tests\nRun the regression suite.\n"
+                "## Requirements\n"
+                "- AC-1: The answer is set to 44 (PLAN_RESPONSE_SECRET).\n"
+                "- AC-2: The mode is set to new.\n"
+                "## Implementation steps\nTotal tasks: 1\n"
+                "1. Update the answer and mode. Covers: AC-1, AC-2.\n"
+                "## Tests\nRun regression checks for AC-1 and AC-2.\n"
                 "<!-- PLAN COMPLETE -->"
             )
         if model == "junior":
@@ -278,8 +343,12 @@ def test_graph_retries_execution_until_the_judge_approves(
     assert execution_token_limits == [32768, 32768]
     assert "Judge feedback from the previous attempt" in execution_prompts[1]
     assert "JUDGE_FEEDBACK_SECRET" in execution_prompts[1]
-    assert "correct every actionable judge finding" in execution_prompts[1]
-    assert source.read_text(encoding="utf-8") == "answer = 44\n"
+    assert "F-1 / AC-1" in execution_prompts[1]
+    assert "F-2 / AC-2" in execution_prompts[1]
+    assert "address every listed finding" in execution_prompts[1]
+    assert source.read_text(encoding="utf-8") == (
+        'answer = 44\nmode = "new"\nkeep = True\n'
+    )
     assert git_commands[-1] == ["push", "--set-upstream", "origin", "agent/issue-7"]
     assert "[owner/repo#7] Evaluation started." in caplog.text
     assert "[owner/repo#7] Plan saved." in caplog.text
@@ -345,12 +414,13 @@ def test_junior_executes_numbered_steps_sequentially_before_judge_review(
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
             return (
-                "## Requirements\nUpdate both values.\n"
+                "## Requirements\n- AC-1: Update the first value.\n"
+                "- AC-2: Update the second value.\n"
                 "## Implementation steps\n"
                 "Total tasks: 2\n"
-                "1. Update first.py.\n   Set first_value to 1.\n"
-                "2. Update second.py.\n   Set second_value to 2.\n"
-                "## Tests\nRun the regression suite.\n"
+                "1. Update first.py. Covers: AC-1.\n   Set first_value to 1.\n"
+                "2. Update second.py. Covers: AC-2.\n   Set second_value to 2.\n"
+                "## Tests\nRun regression checks for AC-1 and AC-2.\n"
                 "<!-- PLAN COMPLETE -->"
             )
         if model == "junior":
@@ -360,7 +430,11 @@ def test_junior_executes_numbered_steps_sequentially_before_judge_review(
         if model == "judge":
             call_order.append("judge")
             judge_prompts.append(prompt)
-            return '{"approved":true,"feedback":"Looks good.","summary":"Updated both files."}'
+            return _judge_response(
+                True,
+                requirement_ids=("AC-1", "AC-2"),
+                summary="Updated both files.",
+            )
         raise AssertionError(f"Unexpected model: {model}")
 
     monkeypatch.setattr(workflow, "_invoke", invoke)
@@ -441,10 +515,19 @@ def test_failed_junior_task_is_reported_to_judge_and_can_be_retried(
     judge_prompts = []
     judge_responses = iter(
         [
-            '{"approved":false,"feedback":"Update app.py to set value to one.",'
-            '"summary":"The value update is missing."}',
-            '{"approved":true,"feedback":"Looks good.",'
-            '"summary":"Updated both values."}',
+            _judge_response(
+                False,
+                requirement_ids=("AC-1", "AC-2"),
+                unmet_ids=("AC-1",),
+                finding_description="Update app.py to set value to one.",
+                required_change="Set app.py value to one.",
+                summary="The value update is missing.",
+            ),
+            _judge_response(
+                True,
+                requirement_ids=("AC-1", "AC-2"),
+                summary="Updated both values.",
+            ),
         ]
     )
 
@@ -453,12 +536,13 @@ def test_failed_junior_task_is_reported_to_judge_and_can_be_retried(
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
             return (
-                "## Requirements\nUpdate both values.\n"
+                "## Requirements\n- AC-1: Update the app value.\n"
+                "- AC-2: Update the later module value.\n"
                 "## Implementation steps\n"
                 "Total tasks: 2\n"
-                "1. Update app.py.\n"
-                "2. Update later.py.\n"
-                "## Tests\nRun the regression suite.\n"
+                "1. Update app.py. Covers: AC-1.\n"
+                "2. Update later.py. Covers: AC-2.\n"
+                "## Tests\nRun regression checks for AC-1 and AC-2.\n"
                 "<!-- PLAN COMPLETE -->"
             )
         if model == "junior":
@@ -577,10 +661,17 @@ def test_no_change_responses_are_checked_by_judge_before_approval(
     judge_prompts = []
     judge_responses = iter(
         [
-            '{"approved":false,"feedback":"Set value to one.",'
-            '"summary":"No changes were present."}',
-            '{"approved":true,"feedback":"Looks good.",'
-            '"summary":"Set the value to one."}',
+            _judge_response(
+                False,
+                unmet_ids=("AC-1",),
+                finding_description="Set value to one.",
+                required_change="Set the value to one in app.py.",
+                summary="No changes were present.",
+            ),
+            _judge_response(
+                True,
+                summary="Set the value to one.",
+            ),
         ]
     )
 
@@ -589,12 +680,12 @@ def test_no_change_responses_are_checked_by_judge_before_approval(
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
             return (
-                "## Requirements\nSet the value to one.\n"
+                "## Requirements\n- AC-1: Set the value to one.\n"
                 "## Implementation steps\n"
                 "Total tasks: 2\n"
-                "1. Update app.py to set value to one.\n"
-                "2. Verify app.py has value set to one.\n"
-                "## Tests\nRun the regression suite.\n"
+                "1. Update app.py to set value to one. Covers: AC-1.\n"
+                "2. Verify app.py has value set to one. Covers: AC-1.\n"
+                "## Tests\nRun a regression test for AC-1.\n"
                 "<!-- PLAN COMPLETE -->"
             )
         if model == "junior":
@@ -805,9 +896,10 @@ def test_incomplete_plan_and_stale_patch_are_recovered_before_approval(
     )
 
     complete_plan = (
-        "## Requirements\nImplement the requested behavior.\n"
-        "## Implementation steps\nTotal tasks: 1\n1. Update app.py.\n"
-        "## Tests\nRun the regression suite.\n"
+        "## Requirements\n- AC-1: Implement the requested behavior.\n"
+        "## Implementation steps\nTotal tasks: 1\n"
+        "1. Update app.py. Covers: AC-1.\n"
+        "## Tests\nRun a regression test for AC-1.\n"
         "<!-- PLAN COMPLETE -->"
     )
     valid_patch = (
@@ -850,7 +942,7 @@ def test_incomplete_plan_and_stale_patch_are_recovered_before_approval(
             )
         if model == "judge":
             judge_calls.append(prompt)
-            return '{"approved":true,"feedback":"Looks good."}'
+            return _judge_response(True)
         raise AssertionError(f"Unexpected model: {model}")
 
     monkeypatch.setattr(workflow, "_invoke", invoke)
@@ -1067,11 +1159,11 @@ def test_truncation_retries_use_focused_context_and_configured_output_limit(
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
             return (
-                "## Requirements\nSet the value to one.\n"
+                "## Requirements\n- AC-1: Set the value to one.\n"
                 "## Implementation steps\n"
                 "Total tasks: 1\n"
-                "1. Update app.py to set value to one.\n"
-                "## Tests\nRun the regression suite.\n"
+                "1. Update app.py to set value to one. Covers: AC-1.\n"
+                "## Tests\nRun a regression test for AC-1.\n"
                 "<!-- PLAN COMPLETE -->"
             )
         if model == "junior":
@@ -1089,10 +1181,7 @@ def test_truncation_retries_use_focused_context_and_configured_output_limit(
                 "+value = 1\n"
             )
         if model == "judge":
-            return (
-                '{"approved":true,"feedback":"Looks good.",'
-                '"summary":"Updated the value."}'
-            )
+            return _judge_response(True, summary="Updated the value.")
         raise AssertionError(f"Unexpected model: {model}")
 
     monkeypatch.setattr(workflow, "_invoke", invoke)
@@ -1213,14 +1302,15 @@ def test_implementation_tasks_split_peer_bullets_into_focused_subtasks():
 
 def test_plan_task_total_must_match_executor_task_count():
     plan = (
-        "## Requirements\nImplement two independent changes.\n"
+        "## Requirements\n- AC-1: Implement the first change.\n"
+        "- AC-2: Implement the second change.\n"
         "## Implementation steps\n"
         "Total tasks: 3\n"
-        "1. Update the implementation.\n"
+        "1. Update the implementation. Covers: AC-1.\n"
         "  - Change the model call.\n"
-        "  - Add the trace metadata.\n"
-        "2. Add regression tests.\n"
-        "## Tests\nRun the workflow tests.\n"
+        "  - Add the trace metadata for AC-2.\n"
+        "2. Add regression tests for AC-1 and AC-2.\n"
+        "## Tests\nRun workflow tests for AC-1 and AC-2.\n"
         "<!-- PLAN COMPLETE -->"
     )
 
@@ -1228,6 +1318,48 @@ def test_plan_task_total_must_match_executor_task_count():
     assert workflow._validate_plan(plan)
     with pytest.raises(ValueError, match="declares 4 tasks, but the executor extracts 3"):
         workflow._validate_plan(plan.replace("Total tasks: 3", "Total tasks: 4"))
+
+
+def test_plan_requires_each_criterion_in_a_task_and_regression_test():
+    plan = (
+        "## Requirements\n- AC-1: Update the configuration.\n"
+        "- AC-2: Document the configuration.\n"
+        "## Implementation steps\nTotal tasks: 1\n"
+        "1. Update config and docs. Covers: AC-1, AC-2.\n"
+        "## Tests\nRun focused checks for AC-1 and AC-2.\n"
+        "<!-- PLAN COMPLETE -->"
+    )
+
+    assert workflow._validate_plan(plan)
+    with pytest.raises(ValueError, match="AC-2 is not covered by an implementation task"):
+        workflow._validate_plan(plan.replace("Covers: AC-1, AC-2", "Covers: AC-1"))
+    with pytest.raises(ValueError, match="AC-2 is not covered by a regression test"):
+        workflow._validate_plan(plan.replace("for AC-1 and AC-2", "for AC-1"))
+
+
+def test_judge_cannot_approve_unmet_criteria_or_leave_unmet_criteria_uncovered():
+    approved_with_gap = json.loads(
+        _judge_response(
+            True,
+            requirement_ids=("AC-1", "AC-2"),
+            unmet_ids=("AC-2",),
+        )
+    )
+    with pytest.raises(ValueError, match="cannot approve"):
+        workflow._validate_judge_decision(approved_with_gap, ["AC-1", "AC-2"])
+
+    rejected_with_missing_finding = json.loads(
+        _judge_response(
+            False,
+            requirement_ids=("AC-1", "AC-2"),
+            unmet_ids=("AC-1", "AC-2"),
+        )
+    )
+    rejected_with_missing_finding["findings"].pop()
+    with pytest.raises(ValueError, match="Every unmet requirement"):
+        workflow._validate_judge_decision(
+            rejected_with_missing_finding, ["AC-1", "AC-2"]
+        )
 
 
 def test_missing_patch_feedback_tells_junior_to_return_a_diff(tmp_path):

@@ -95,10 +95,10 @@ def test_workflow_traces_actual_subagents_and_task_progress(monkeypatch, tmp_pat
     )
     traces = _capture_traces(monkeypatch)
     plan = (
-        "## Requirements\nSet the value to one.\n"
+        "## Requirements\n- AC-1: Set the value to one.\n"
         "## Implementation steps\nTotal tasks: 1\n"
-        "1. Update app.py to set value to one.\n"
-        "## Tests\nRun the regression tests.\n"
+        "1. Update app.py to set value to one. Covers: AC-1.\n"
+        "## Tests\nRun a regression test for AC-1.\n"
         "<!-- PLAN COMPLETE -->"
     )
     patch = (
@@ -119,7 +119,11 @@ def test_workflow_traces_actual_subagents_and_task_progress(monkeypatch, tmp_pat
             return patch
         if model == "judge-model":
             return (
-                '{"approved":false,"feedback":"Review again.",'
+                '{"approved":false,"requirement_checks":[{"id":"AC-1",'
+                '"status":"unmet","evidence":"The test does not verify the value."}],'
+                '"findings":[{"id":"F-1","requirement_id":"AC-1",'
+                '"description":"Review again.",'
+                '"required_change":"Add a regression assertion."}],'
                 '"summary":"Updated the value."}'
             )
         raise AssertionError(f"Unexpected model: {model}")
