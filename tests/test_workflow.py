@@ -507,6 +507,117 @@ def test_incomplete_junior_task_stops_after_three_calls_without_judge(
     assert source.read_text(encoding="utf-8") == "value = 0\n"
 
 
+def test_no_change_response_requires_prior_diff_and_lead_confirmation(
+    monkeypatch, tmp_path
+):
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    source = repository / "app.py"
+    source.write_text("value = 0\n", encoding="utf-8")
+    subprocess.run(["git", "init", str(repository)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "app.py"], cwd=repository, check=True, capture_output=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    )
+
+    patch = (
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-value = 0\n"
+        "+value = 1\n"
+    )
+    junior_responses = iter(
+        [
+            "NO_CHANGES_NEEDED: This task is already complete.",
+            patch,
+            "NO_CHANGES_NEEDED: The existing patch implements this task.",
+        ]
+    )
+    junior_prompts = []
+    lead_prompts = []
+    lead_systems = []
+
+    def invoke(model, settings, system, prompt, **kwargs):
+        if model == "eval":
+            return '{"action":"implement","reason":"A change is needed."}'
+        if model == "plan":
+            return (
+                "## Requirements\nSet the value to one.\n"
+                "## Implementation steps\n"
+                "1. Update app.py to set value to one.\n"
+                "2. Verify app.py has value set to one.\n"
+                "## Tests\nRun the regression suite.\n"
+                "<!-- PLAN COMPLETE -->"
+            )
+        if model == "junior":
+            junior_prompts.append(prompt)
+            return next(junior_responses)
+        if model == "execution":
+            lead_prompts.append(prompt)
+            lead_systems.append(system)
+            return '{"complete":true,"feedback":"Both tasks are covered."}'
+        if model == "judge":
+            return (
+                '{"approved":true,"feedback":"Looks good.",'
+                '"summary":"Set the value to one."}'
+            )
+        raise AssertionError(f"Unexpected model: {model}")
+
+    monkeypatch.setattr(workflow, "_invoke", invoke)
+    monkeypatch.setattr(workflow, "_run_regression_tests", lambda path: "passed")
+    monkeypatch.setattr(workflow, "_run_git", lambda *args, **kwargs: None)
+    settings = Settings(
+        github_token="token",
+        github_assignee="assignee",
+        anthropic_api_key="key",
+        eval_model="eval",
+        plan_model="plan",
+        execution_model="execution",
+        junior_dev_model="junior",
+        judge_model="judge",
+        poll_interval_minutes=60,
+        judge_max_loops=2,
+        git_commit_name="Agent",
+        git_commit_email="agent@example.invalid",
+    )
+
+    result = workflow.build_workflow(settings).invoke(
+        {
+            "issue": {
+                "repository": {"full_name": "owner/repo"},
+                "number": 27,
+                "title": "Set value",
+                "body": "Set value to one.",
+            },
+            "repo_path": str(repository),
+        }
+    )
+
+    assert result["execution_complete"] is True
+    assert result["approved"] is True
+    assert len(junior_prompts) == 3
+    assert "No-change response rejected" in junior_prompts[1]
+    assert len(lead_prompts) == 1
+    assert "including each decomposed subtask" in lead_systems[0]
+    assert source.read_text(encoding="utf-8") == "value = 1\n"
+
+
 def test_execution_patch_recounts_incorrect_hunk_lengths(tmp_path):
     repository = tmp_path / "repository"
     repository.mkdir()
