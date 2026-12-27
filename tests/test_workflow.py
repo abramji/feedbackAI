@@ -114,6 +114,65 @@ def test_unapproved_work_is_reported_with_plan_and_change_summary(monkeypatch):
     ]
 
 
+def test_judge_rejection_publishes_changes_and_leaves_issue_open(monkeypatch):
+    captured = {}
+
+    class RejectedWorkflow:
+        def invoke(self, state):
+            return {
+                "action": "implement",
+                "approved": False,
+                "execution_complete": True,
+                "plan": "## Requirements\n- AC-1: Add the feature.",
+                "change_summary": "Added the feature, but validation remains.",
+                "feedback": "One criterion remains unmet.",
+                "completeness_score": 67,
+                "branch": "agent/issue-19",
+            }
+
+    class FakeGitHub:
+        def finish_issue(self, repository, number, label, comment, **kwargs):
+            captured.update(
+                repository=repository,
+                number=number,
+                label=label,
+                comment=comment,
+                kwargs=kwargs,
+            )
+
+    settings = Settings(
+        github_token="test-token",
+        github_assignee="assignee",
+        anthropic_api_key="key",
+        eval_model="eval",
+        plan_model="plan",
+        execution_model="execution",
+        judge_model="judge",
+        poll_interval_minutes=60,
+        judge_max_loops=3,
+        git_commit_name="Agent",
+        git_commit_email="agent@example.invalid",
+    )
+    monkeypatch.setattr(workflow, "_run_git", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        workflow, "build_workflow", lambda settings: RejectedWorkflow()
+    )
+
+    workflow.process_issue(
+        {"repository": {"full_name": "owner/repo"}, "number": 19},
+        settings,
+        FakeGitHub(),
+    )
+
+    assert captured["label"] == "agent:needs-review"
+    assert captured["number"] == 19
+    assert "Completeness: 67%" in captured["comment"]
+    assert "agent/issue-19" in captured["comment"]
+    assert "pending user revision" in captured["comment"]
+    assert "Added the feature, but validation remains." in captured["comment"]
+    assert "close_reason" not in captured["kwargs"]
+
+
 def test_process_issue_uses_temp_directory_as_clone_cwd(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     clone_call = {}
@@ -277,6 +336,7 @@ def test_graph_retries_execution_until_the_judge_approves(
     )
     execution_prompts = []
     execution_token_limits = []
+    judge_system_prompts = []
 
     def invoke(model, *args, **kwargs):
         if model == "eval":
@@ -298,6 +358,7 @@ def test_graph_retries_execution_until_the_judge_approves(
         if model == "execution":
             return '{"complete":true,"feedback":"All tasks are implemented."}'
         if model == "judge":
+            judge_system_prompts.append(args[1])
             return next(judge_decisions)
         raise AssertionError(f"Unexpected model: {model}")
 
@@ -337,10 +398,20 @@ def test_graph_retries_execution_until_the_judge_approves(
 
     assert result["attempt"] == 2
     assert result["approved"] is True
+    assert result["completeness_score"] == 100
     assert result["branch"] == "agent/issue-7"
     assert result["change_summary"] == "Updated the answer value to 44."
     assert len(execution_prompts) == 2
     assert execution_token_limits == [32768, 32768]
+    assert len(judge_system_prompts) == 2
+    assert "Do not require a one-to-one match" in judge_system_prompts[0]
+    assert "Do not reject or ask the executor to perform those actions before approval" in (
+        judge_system_prompts[0]
+    )
+    assert "An absent new test" in judge_system_prompts[0]
+    assert "Do not treat absent tests or pending publish-stage Git actions as unmet criteria" in (
+        judge_system_prompts[0]
+    )
     assert "Judge feedback from the previous attempt" in execution_prompts[1]
     assert "JUDGE_FEEDBACK_SECRET" in execution_prompts[1]
     assert "F-1 / AC-1" in execution_prompts[1]
@@ -350,6 +421,8 @@ def test_graph_retries_execution_until_the_judge_approves(
         'answer = 44\nmode = "new"\nkeep = True\n'
     )
     assert git_commands[-1] == ["push", "--set-upstream", "origin", "agent/issue-7"]
+    assert git_commands[-2][-1].startswith("Completeness: 100%")
+    assert "Updated the answer value to 44." in git_commands[-2][-1]
     assert "[owner/repo#7] Evaluation started." in caplog.text
     assert "[owner/repo#7] Plan saved." in caplog.text
     assert "[owner/repo#7] Execution attempt 1 started." in caplog.text
@@ -1389,6 +1462,18 @@ def test_judge_cannot_approve_unmet_criteria_or_leave_unmet_criteria_uncovered()
         workflow._validate_judge_decision(
             rejected_with_missing_finding, ["AC-1", "AC-2"]
         )
+
+
+def test_judge_completeness_score_is_percentage_of_met_criteria():
+    decision = {
+        "requirement_checks": [
+            {"id": "AC-1", "status": "met"},
+            {"id": "AC-2", "status": "met"},
+            {"id": "AC-3", "status": "unmet"},
+        ]
+    }
+
+    assert workflow._judge_completeness_score(decision) == 67
 
 
 def test_missing_patch_feedback_tells_junior_to_return_a_diff(tmp_path):

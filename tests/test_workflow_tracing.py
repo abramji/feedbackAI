@@ -94,6 +94,12 @@ def test_workflow_traces_actual_subagents_and_task_progress(monkeypatch, tmp_pat
         capture_output=True,
     )
     traces = _capture_traces(monkeypatch)
+    git_commands = []
+    monkeypatch.setattr(
+        workflow,
+        "_run_git",
+        lambda arguments, *_args, **_kwargs: git_commands.append(arguments),
+    )
     plan = (
         "## Requirements\n- AC-1: Set the value to one.\n"
         "## Implementation steps\nTotal tasks: 1\n"
@@ -147,7 +153,12 @@ def test_workflow_traces_actual_subagents_and_task_progress(monkeypatch, tmp_pat
 
     assert result["execution_complete"] is True
     assert result["approved"] is False
+    assert result["completeness_score"] == 0
+    assert result["branch"] == "agent/issue-13"
     assert (repository / "app.py").read_text(encoding="utf-8") == "value = 1\n"
+    commit = next(command for command in git_commands if "commit" in command)
+    assert commit[-1].startswith("Completeness: 0%")
+    assert "Updated the value." in commit[-1]
     steps = [
         (record["name"], record["metadata"].get("step"))
         for record in traces

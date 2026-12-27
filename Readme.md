@@ -8,9 +8,10 @@ Once a new item has been identified, it is being shared with the agent, then the
 - Analyze the request vs. repository to confirm the action is needed
 - If not change is needed, it will update the item to done with the comments that no action was performed as the code already covered it
 - if change is needed, it will create a plan, evaluate the code, perform the change and run the regression tests
-- If execution cannot be approved, the issue comment includes the generated plan, an implementation summary and the latest review details for human review.
-- once code is completed, the agent will push the change to Github on a new branch tied to the ticket and letting the user (HILT) to decide if it merges the change or if it discards it
-- update the ticket to completed, adding in the ticket the link to the committed branch.
+- If execution is complete but the judge does not approve within the configured review cycles, the agent publishes the changes to an issue branch with a completeness score and summary, then leaves the issue open with `agent:needs-review` for user revision. If execution itself is incomplete, no branch is published.
+- The completeness score is the rounded percentage of plan acceptance criteria marked `met` in the final judge evaluation.
+- Once approved, the agent pushes the change to GitHub on a new branch tied to the ticket so the user can decide whether to merge or discard it.
+- On approval, update the ticket to completed with a link to the committed branch.
 
 Set Up needed:
 Include on the .env all the variables needed
@@ -71,10 +72,14 @@ Detailed steps within the agent
   junior-task errors go directly to the judge. There is no separate execution-lead
   review. The judge independently checks the plan against the actual diff and tests,
   returns evidence for every acceptance criterion, and must provide actionable,
-  criterion-linked findings when rejecting. The workflow blocks approval if any
-  criterion is unmet or any finding remains. A junior's no-change response is only
-  a claim: the judge still verifies the working tree and does not approve missing
-  changes. Judge retries remain bounded.
+  criterion-linked findings when rejecting. It evaluates the requested outcome, not
+  one-to-one matching of plan tasks, bullets, and changes. Missing tests are not a
+  failure unless the issue or an acceptance criterion explicitly requires adding them;
+  test failures still block approval. Changes stay uncommitted during judge cycles;
+  staging, committing, branching, and pushing happen only after the final judge
+  decision. A junior's no-change response is only a claim: the judge still
+  verifies the working tree and does not approve missing requested changes. Judge
+  retries remain bounded.
   `JUDGE_MAX_LOOPS` is the maximum number of execution-and-judge cycles for an issue,
   including its first attempt.
   `ANTHROPIC_MAX_TOKENS` controls the output-token limit for subagent responses
@@ -88,7 +93,11 @@ Detailed steps within the agent
 - Start polling with `python agent.py`. The interval is in minutes; the default is
   60. For each eligible issue, the agent clones the repository into a temporary
   directory, writes its plan under `plans/`, runs a supported regression test command,
-  then pushes an approved branch and closes the issue for human review.
+  then pushes an approved branch and closes the issue for human review. If the judge
+  rejects a completed implementation after all review cycles, the agent still commits
+  and pushes the changes with a completeness score at the top of the commit message;
+  it posts the score, branch, and change summary to the issue and leaves it open with
+  `agent:needs-review`. Incomplete execution is not published.
 - Logs include issue-prefixed workflow stages and metadata such as issue numbers,
   counts, and outcome statuses. Issue bodies, prompts, model responses, API payloads,
   and credentials are not logged.
