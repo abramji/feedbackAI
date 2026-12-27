@@ -252,7 +252,11 @@ def build_workflow(settings: Settings):
                     "and suitable for one focused patch. Put each independently "
                     "implementable change in its own numbered task; use nested bullets "
                     "only for supporting details. Count any peer bullets that the executor "
-                    "will split as separate tasks when setting N. "
+                    "will split as separate tasks when setting N. Do not combine separate "
+                    "subagent roles, tool boundaries, or documentation work in one task; "
+                    "for example, make junior-developer and execution-lead tracing "
+                    "separate tasks. A task should cover one implementation concern and "
+                    "its directly related tests, not several distinct wrappers or modules. "
                     "Do not repeat repository details or claim tests have been run. Finish "
                     "with the exact final line "
                     f"`{_PLAN_COMPLETE_MARKER}` only after all sections are complete.",

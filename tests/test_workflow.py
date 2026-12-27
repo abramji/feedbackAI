@@ -925,6 +925,9 @@ def test_incomplete_plan_and_stale_patch_are_recovered_before_approval(
     assert plan_token_limits == [16384, 16384]
     assert "`Total tasks: N`" in plan_systems[0]
     assert "small, independently verifiable" in plan_systems[0]
+    assert "make junior-developer and execution-lead tracing separate tasks" in (
+        plan_systems[0]
+    )
     assert "previous plan was rejected" in plan_prompts[1]
     assert "<!-- PLAN COMPLETE -->" not in saved_plan
     assert result["attempt"] == 1
