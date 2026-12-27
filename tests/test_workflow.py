@@ -56,6 +56,7 @@ def test_unapproved_work_is_reported_with_plan_and_change_summary(monkeypatch):
     )
 
     assert captured["label"] == "agent:needs-review"
+    assert "could not apply a patch within 2 attempt(s)" in captured["comment"]
     assert "## Generated plan\n\n## Requirements\nAdd tracing." in captured["comment"]
     assert "## Implementation summary\n\nAdded tracing to request handling." in captured[
         "comment"
@@ -602,8 +603,54 @@ def test_generated_patches_cannot_modify_environment_or_key_files():
     )
 
     assert _sensitive_patch_paths(patch) == [".env.production"]
+    safe_template_patch = (
+        "diff --git a/.env.example b/.env.example\n"
+        "--- a/.env.example\n"
+        "+++ b/.env.example\n"
+        "@@ -1 +1,2 @@\n"
+        " GITHUB_TOKEN=\n"
+        "+LANGSMITH_API_KEY=your-langsmith-api-key\n"
+    )
+    unsafe_template_patch = safe_template_patch.replace(
+        "your-langsmith-api-key", "test-only-secret-value"
+    )
+
+    assert _sensitive_patch_paths(safe_template_patch) == []
+    assert _sensitive_patch_paths(unsafe_template_patch) == [".env.example"]
+    assert not _is_sensitive_path(".env.example")
+    assert _is_sensitive_path(".env")
     assert _is_sensitive_path("certificates/service.pem")
     assert not _is_sensitive_path("src/config.py")
+
+
+def test_repository_context_includes_redacted_env_template(tmp_path):
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
+    env_example = tmp_path / ".env.example"
+    env_example.write_text(
+        "ANTHROPIC_API_KEY=test-only-secret-value\n"
+        "LANGSMITH_API_KEY=your-langsmith-api-key\n"
+        "LANGSMITH_TRACING=false\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "ANTHROPIC_API_KEY=private-local-value\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["git", "add", ".env.example", ".env"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+
+    context = workflow._repository_context(tmp_path)
+
+    assert "--- .env.example ---" in context
+    assert "LANGSMITH_TRACING=false" in context
+    assert "your-langsmith-api-key" in context
+    assert "[REDACTED]" in context
+    assert "test-only-secret-value" not in context
+    assert "private-local-value" not in context
+    assert "--- .env ---" not in context
 
 
 @pytest.mark.parametrize("response", ["not json", "[]", "null"])
