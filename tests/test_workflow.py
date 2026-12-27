@@ -12,6 +12,59 @@ from src.config import Settings
 from src.workflow import _is_sensitive_path, _parse_json, _sensitive_patch_paths
 
 
+def test_unapproved_work_is_reported_with_plan_and_change_summary(monkeypatch):
+    captured = {}
+
+    class FailedWorkflow:
+        def invoke(self, state):
+            return {
+                "action": "implement",
+                "approved": False,
+                "plan": "## Requirements\nAdd tracing.",
+                "change_summary": "Added tracing to request handling.",
+                "feedback": "The trace omits failed requests.",
+            }
+
+    class FakeGitHub:
+        def finish_issue(self, repository, number, label, comment, **kwargs):
+            captured.update(
+                repository=repository, number=number, label=label, comment=comment
+            )
+
+    settings = Settings(
+        github_token="test-token",
+        github_assignee="assignee",
+        anthropic_api_key="key",
+        eval_model="eval",
+        plan_model="plan",
+        execution_model="execution",
+        judge_model="judge",
+        poll_interval_minutes=60,
+        judge_max_loops=2,
+        git_commit_name="Agent",
+        git_commit_email="agent@example.invalid",
+    )
+    monkeypatch.setattr(workflow, "_run_git", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        workflow, "build_workflow", lambda settings: FailedWorkflow()
+    )
+
+    workflow.process_issue(
+        {"repository": {"full_name": "owner/repo"}, "number": 17},
+        settings,
+        FakeGitHub(),
+    )
+
+    assert captured["label"] == "agent:needs-review"
+    assert "## Generated plan\n\n## Requirements\nAdd tracing." in captured["comment"]
+    assert "## Implementation summary\n\nAdded tracing to request handling." in captured[
+        "comment"
+    ]
+    assert "## Last review details\n\nThe trace omits failed requests." in captured[
+        "comment"
+    ]
+
+
 def test_process_issue_uses_temp_directory_as_clone_cwd(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     clone_call = {}
@@ -154,7 +207,8 @@ def test_graph_retries_execution_until_the_judge_approves(
     judge_decisions = iter(
         [
             '{"approved":false,"feedback":"JUDGE_FEEDBACK_SECRET"}',
-            '{"approved":true,"feedback":"Requirements met."}',
+            '{"approved":true,"feedback":"Requirements met.",'
+            '"summary":"Updated the answer value to 44."}',
         ]
     )
     execution_prompts = []
@@ -212,6 +266,7 @@ def test_graph_retries_execution_until_the_judge_approves(
     assert result["attempt"] == 2
     assert result["approved"] is True
     assert result["branch"] == "agent/issue-7"
+    assert result["change_summary"] == "Updated the answer value to 44."
     assert len(execution_prompts) == 2
     assert "Judge feedback from the previous attempt" in execution_prompts[1]
     assert "JUDGE_FEEDBACK_SECRET" in execution_prompts[1]
@@ -520,6 +575,23 @@ def test_plan_retries_truncated_model_response(monkeypatch, tmp_path):
 
 def test_parse_json_accepts_an_object_in_a_json_fence():
     assert _parse_json('```json\n{"approved": true}\n```') == {"approved": True}
+
+
+def test_summarize_diff_reports_changed_paths_and_line_counts():
+    diff = (
+        "diff --git a/src/app.py b/src/app.py\n"
+        "--- a/src/app.py\n"
+        "+++ b/src/app.py\n"
+        "@@ -1 +1,2 @@\n"
+        "-old_value = 1\n"
+        "+new_value = 2\n"
+        "+enabled = True\n"
+    )
+
+    assert workflow._summarize_diff(diff) == (
+        "Changed 1 file(s): `src/app.py`. "
+        "2 line(s) added and 1 line(s) removed."
+    )
 
 
 def test_generated_patches_cannot_modify_environment_or_key_files():
