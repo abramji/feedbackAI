@@ -414,6 +414,14 @@ def test_junior_executes_numbered_steps_sequentially_before_judge_review(
     assert "Execution lead follow-up" in junior_prompts[2]
     assert "Add a confirmation marker" in junior_prompts[2]
     assert len(lead_prompts) == 2
+    assert (
+        "Completed plan tasks:\nExecution task 1:\n1. Update first.py."
+        in lead_prompts[0]
+    )
+    assert "Execution task 2:\n2. Update second.py." in lead_prompts[0]
+    assert "Plan tasks not marked complete:\n(none)" in lead_prompts[0]
+    assert "--- first.py ---\nfirst_value = 1" in lead_prompts[0]
+    assert "--- second.py ---\nsecond_value = 2" in lead_prompts[0]
     assert call_order == [
         "junior",
         "junior",
@@ -549,6 +557,16 @@ def test_failed_junior_task_continues_to_remaining_tasks_and_lead(
     assert "Implementation step 2" in junior_prompts[3]
     assert "Execution lead follow-up" in junior_prompts[4]
     assert "Implementation step 1 exhausted 3 junior calls" in execution_prompts[0]
+    completed_tasks = execution_prompts[0].split(
+        "Completed plan tasks:\n", 1
+    )[1].split("\n\nPlan tasks not marked complete:", 1)[0]
+    incomplete_tasks = execution_prompts[0].split(
+        "Plan tasks not marked complete:\n", 1
+    )[1].split("\n\nJunior task attempts requiring verification:", 1)[0]
+    assert "Execution task 2:\n2. Update later.py." in completed_tasks
+    assert "Execution task 1:\n1. Update app.py." not in completed_tasks
+    assert "Execution task 1:\n1. Update app.py." in incomplete_tasks
+    assert "Execution task 2:\n2. Update later.py." not in incomplete_tasks
     assert source.read_text(encoding="utf-8") == "value = 1\n"
     assert later_source.read_text(encoding="utf-8") == "later_value = 1\n"
 
@@ -1199,6 +1217,35 @@ def test_repository_context_includes_env_template_unchanged_but_excludes_env(tmp
     assert env_example_content in context
     assert "private-local-value" not in context
     assert "--- .env ---" not in context
+
+
+def test_execution_review_context_reads_referenced_files_and_excludes_secrets(
+    tmp_path,
+):
+    source_directory = tmp_path / "src"
+    source_directory.mkdir()
+    referenced_file = source_directory / "config.py"
+    referenced_file.write_text("setting = True\n", encoding="utf-8")
+    changed_file = tmp_path / "changed.py"
+    changed_file.write_text("result = 1\n", encoding="utf-8")
+    unrelated_file = tmp_path / "unrelated.py"
+    unrelated_file.write_text("unrelated = True\n", encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "API_KEY=private-local-value\n", encoding="utf-8"
+    )
+    diff = "diff --git a/changed.py b/changed.py\n"
+
+    context = workflow._execution_review_context(
+        tmp_path,
+        "Inspect `src/config.py` and `.env`.",
+        diff,
+        logging.LoggerAdapter(logging.getLogger(__name__), {}),
+    )
+
+    assert "--- src/config.py ---\nsetting = True" in context
+    assert "--- changed.py ---\nresult = 1" in context
+    assert "unrelated.py" not in context
+    assert "private-local-value" not in context
 
 
 @pytest.mark.parametrize("response", ["not json", "[]", "null"])
