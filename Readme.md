@@ -62,6 +62,9 @@ Detailed steps within the agent
   60. For each eligible issue, the agent clones the repository into a temporary
   directory, writes its plan under `plans/`, runs a supported regression test command,
   then pushes an approved branch and closes the issue for human review.
+- Logs include issue-prefixed workflow stages and metadata such as issue numbers,
+  counts, and outcome statuses. Issue bodies, prompts, model responses, API payloads,
+  and credentials are not logged.
 - The `.env` file is ignored by Git. Keep credentials out of issue text and repository
   files. Issue text and bounded excerpts of tracked source files are sent to Anthropic;
   confirm this complies with your repository's data policy. The agent runs repository

@@ -19,6 +19,7 @@ from langgraph.graph import END, StateGraph
 
 from src.config import Settings
 from src.github_client import GitHubClient
+from src.logging_utils import get_issue_logger
 
 logger = logging.getLogger(__name__)
 
@@ -75,13 +76,17 @@ def process_issue(
     """Clone a repository, run the issue graph, and publish its approved branch."""
     repository = issue["repository"]["full_name"]
     number = int(issue["number"])
+    issue_logger = get_issue_logger(__name__, repository, number)
+    issue_logger.info("Preparing temporary workspace.")
     with tempfile.TemporaryDirectory(prefix=f"feedback-agent-{number}-") as temp_dir:
         repo_path = Path(temp_dir) / "repository"
+        issue_logger.info("Cloning repository.")
         _run_git(
             ["clone", f"https://github.com/{repository}.git", str(repo_path)],
             cwd=Path(temp_dir),
             token=settings.github_token,
         )
+        issue_logger.info("Repository clone completed.")
         initial_state: WorkflowState = {
             "issue": issue,
             "repository": repository,
@@ -98,6 +103,7 @@ def process_issue(
                 f"No code change is needed: {result['reason']}",
                 close_reason="not_planned",
             )
+            issue_logger.info("GitHub outcome: marked duplicate.")
             return
         if result.get("action") != "implement":
             github.finish_issue(
@@ -106,6 +112,7 @@ def process_issue(
                 "agent:blocked",
                 f"The local agent did not modify this issue: {result.get('reason', 'The request needs human review.')}",
             )
+            issue_logger.info("GitHub outcome: marked blocked for human review.")
             return
         if not result.get("approved"):
             github.finish_issue(
@@ -115,6 +122,10 @@ def process_issue(
                 "The agent could not obtain judge approval within "
                 f"{settings.judge_max_loops} review cycle(s). No branch was pushed. "
                 f"Last review: {result.get('feedback', 'No review details were returned.')}",
+            )
+            issue_logger.warning(
+                "GitHub outcome: marked needs-review after %d review cycle(s).",
+                settings.judge_max_loops,
             )
             return
 
@@ -127,7 +138,7 @@ def process_issue(
             f"Implementation is ready for human review: {branch_url}",
             close_reason="completed",
         )
-        logger.info("Published %s for %s#%s.", branch, repository, number)
+        issue_logger.info("GitHub outcome: marked completed; branch %s is ready.", branch)
 
 
 def build_workflow(settings: Settings):
@@ -136,6 +147,8 @@ def build_workflow(settings: Settings):
 
     def evaluate(state: WorkflowState) -> dict[str, Any]:
         issue = state["issue"]
+        issue_logger = _state_issue_logger(state)
+        issue_logger.info("Evaluation started.")
         response = _invoke(
             settings.eval_model,
             settings,
@@ -150,15 +163,18 @@ def build_workflow(settings: Settings):
             "Issue:\n"
             + _issue_text(issue)
             + "\n\nRepository context:\n"
-            + _repository_context(Path(state["repo_path"])),
+            + _repository_context(Path(state["repo_path"]), issue_logger),
         )
         decision = _parse_json(response)
         action = decision.get("action")
         if action not in {"implement", "duplicate", "block"}:
             raise ValueError(f"Evaluation returned an unsupported action: {action!r}.")
+        issue_logger.info("Evaluation completed with action %s.", action)
         return {"action": action, "reason": str(decision.get("reason", ""))}
 
     def plan(state: WorkflowState) -> dict[str, Any]:
+        issue_logger = _state_issue_logger(state)
+        issue_logger.info("Planning started.")
         response = _invoke(
             settings.plan_model,
             settings,
@@ -169,23 +185,26 @@ def build_workflow(settings: Settings):
             "Issue:\n"
             + _issue_text(state["issue"])
             + "\n\nRepository context:\n"
-            + _repository_context(Path(state["repo_path"])),
+            + _repository_context(Path(state["repo_path"]), issue_logger),
         )
         plan_path = Path(state["repo_path"]) / "plans" / (
             f"issue-{state['issue']['number']}.md"
         )
         plan_path.parent.mkdir(parents=True, exist_ok=True)
         plan_path.write_text(response.strip() + "\n", encoding="utf-8")
+        issue_logger.info("Plan saved.")
         return {"plan": response.strip(), "attempt": 0, "feedback": ""}
 
     def execute(state: WorkflowState) -> dict[str, Any]:
+        issue_logger = _state_issue_logger(state)
         attempt = state.get("attempt", 0) + 1
-        issue_number = state["issue"]["number"]
-        previous_diff = _git_diff(Path(state["repo_path"]))
+        issue_logger.info("Execution attempt %d started.", attempt)
+        previous_diff = _git_diff(Path(state["repo_path"]), issue_logger)
         prompt = (
             f"Issue:\n{_issue_text(state['issue'])}\n\n"
             f"Approved plan:\n{state['plan']}\n\n"
-            f"Repository context:\n{_repository_context(Path(state['repo_path']))}\n\n"
+            f"Repository context:\n"
+            f"{_repository_context(Path(state['repo_path']), issue_logger)}\n\n"
             f"Current changes:\n{previous_diff or '(none)'}\n\n"
             f"Judge feedback from the previous attempt:\n"
             f"{state.get('feedback', '(none)')}\n\n"
@@ -203,6 +222,10 @@ def build_workflow(settings: Settings):
         )
         patch_start = patch.find("diff --git ")
         if patch_start < 0:
+            issue_logger.warning(
+                "Execution attempt %d rejected because no diff header was produced.",
+                attempt,
+            )
             return {
                 "attempt": attempt,
                 "test_result": "Patch rejected: response contained no diff --git header.",
@@ -210,6 +233,10 @@ def build_workflow(settings: Settings):
         patch = patch[patch_start:]
         protected_files = _sensitive_patch_paths(patch)
         if protected_files:
+            issue_logger.warning(
+                "Execution attempt %d rejected because it modifies protected files.",
+                attempt,
+            )
             return {
                 "attempt": attempt,
                 "test_result": "Patch rejected because it modifies protected "
@@ -225,6 +252,9 @@ def build_workflow(settings: Settings):
             check=False,
         )
         if checked.returncode:
+            issue_logger.warning(
+                "Execution attempt %d rejected by the patch check.", attempt
+            )
             return {
                 "attempt": attempt,
                 "test_result": "Patch rejected by git apply --check:\n"
@@ -239,14 +269,28 @@ def build_workflow(settings: Settings):
             check=False,
         )
         if applied.returncode:
+            issue_logger.warning(
+                "Execution attempt %d patch could not be applied.", attempt
+            )
             return {
                 "attempt": attempt,
                 "test_result": "Patch could not be applied:\n" + _command_output(applied),
             }
         test_result = _run_regression_tests(Path(state["repo_path"]))
+        if test_result.startswith("Regression tests passed"):
+            issue_logger.info("Regression tests passed on attempt %d.", attempt)
+        else:
+            issue_logger.warning(
+                "Regression test status on attempt %d: %s",
+                attempt,
+                test_result.partition("\n")[0],
+            )
         return {"attempt": attempt, "test_result": test_result}
 
     def judge(state: WorkflowState) -> dict[str, Any]:
+        issue_logger = _state_issue_logger(state)
+        attempt = state["attempt"]
+        issue_logger.info("Judge review started for attempt %d.", attempt)
         response = _invoke(
             settings.judge_model,
             settings,
@@ -261,7 +305,7 @@ def build_workflow(settings: Settings):
             + "\n\nPlan:\n"
             + state["plan"]
             + "\n\nDiff:\n"
-            + _git_diff(Path(state["repo_path"]))
+            + _git_diff(Path(state["repo_path"]), issue_logger)
             + "\n\nRegression test result:\n"
             + state.get("test_result", "No test result was recorded."),
         )
@@ -269,15 +313,29 @@ def build_workflow(settings: Settings):
         approved = decision.get("approved")
         if not isinstance(approved, bool):
             raise ValueError("Judge response must contain a boolean 'approved' field.")
-        if not _git_diff(Path(state["repo_path"])).strip():
+        if not _git_diff(Path(state["repo_path"]), issue_logger).strip():
             approved = False
+        if approved:
+            issue_logger.info("Judge approved attempt %d.", attempt)
+        elif attempt < settings.judge_max_loops:
+            issue_logger.warning(
+                "Judge rejected attempt %d; retrying execution.",
+                attempt,
+            )
+        else:
+            issue_logger.warning(
+                "Judge did not approve after %d review cycle(s).",
+                settings.judge_max_loops,
+            )
         return {
             "approved": approved,
             "feedback": str(decision.get("feedback", "")),
         }
 
     def publish(state: WorkflowState) -> dict[str, Any]:
+        issue_logger = _state_issue_logger(state)
         branch = f"agent/issue-{state['issue']['number']}"
+        issue_logger.info("Publishing approved changes to branch %s.", branch)
         _run_git(["switch", "-c", branch], Path(state["repo_path"]))
         _run_git(["add", "-A"], Path(state["repo_path"]))
         _run_git(
@@ -297,6 +355,7 @@ def build_workflow(settings: Settings):
             Path(state["repo_path"]),
             settings.github_token,
         )
+        issue_logger.info("Branch %s pushed successfully.", branch)
         return {"branch": branch}
 
     graph.add_node("evaluate", evaluate)
@@ -354,7 +413,7 @@ def _parse_json(response: str) -> dict[str, Any]:
     try:
         value = json.loads(content)
     except json.JSONDecodeError as error:
-        raise ValueError(f"Subagent returned invalid JSON: {response!r}") from error
+        raise ValueError("Subagent returned invalid JSON.") from error
     if not isinstance(value, dict):
         raise ValueError("Subagent response must be a JSON object.")
     return value
@@ -371,8 +430,20 @@ def _issue_text(issue: dict[str, Any]) -> str:
     )
 
 
-def _repository_context(repo_path: Path) -> str:
+def _state_issue_logger(state: WorkflowState) -> logging.LoggerAdapter:
+    issue = state["issue"]
+    return get_issue_logger(
+        __name__,
+        issue["repository"]["full_name"],
+        int(issue["number"]),
+    )
+
+
+def _repository_context(
+    repo_path: Path, issue_logger: logging.LoggerAdapter | None = None
+) -> str:
     """Provide bounded, non-secret tracked source context to the subagents."""
+    active_logger = issue_logger or logger
     listed = subprocess.run(
         ["git", "ls-files"],
         cwd=repo_path,
@@ -394,7 +465,7 @@ def _repository_context(repo_path: Path) -> str:
         try:
             content = source_path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as error:
-            logger.warning("Skipping unreadable tracked file %s: %s", path, error)
+            active_logger.warning("Skipping unreadable tracked file %s: %s", path, error)
             continue
         remaining = _MAX_CONTEXT_CHARS - total_chars
         if remaining <= 0:
@@ -405,8 +476,11 @@ def _repository_context(repo_path: Path) -> str:
     return "\n\n".join(excerpts) or "(No readable tracked source files.)"
 
 
-def _git_diff(repo_path: Path) -> str:
+def _git_diff(
+    repo_path: Path, issue_logger: logging.LoggerAdapter | None = None
+) -> str:
     """Return the current tracked working-tree diff."""
+    active_logger = issue_logger or logger
     result = subprocess.run(
         ["git", "diff", "--no-ext-diff", "HEAD"],
         cwd=repo_path,
@@ -428,7 +502,7 @@ def _git_diff(repo_path: Path) -> str:
             try:
                 content = path.read_text(encoding="utf-8")
             except (OSError, UnicodeError) as error:
-                logger.warning("Skipping unreadable changed file %s: %s", path, error)
+                active_logger.warning("Skipping unreadable changed file %s: %s", path, error)
                 continue
             parts.append(
                 f"--- untracked: {relative_path} ---\n"

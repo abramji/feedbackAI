@@ -1,5 +1,6 @@
 """Focused tests for parsing structured subagent responses."""
 
+import logging
 import subprocess
 from pathlib import Path
 
@@ -10,7 +11,8 @@ from src.config import Settings
 from src.workflow import _is_sensitive_path, _parse_json, _sensitive_patch_paths
 
 
-def test_process_issue_uses_temp_directory_as_clone_cwd(monkeypatch):
+def test_process_issue_uses_temp_directory_as_clone_cwd(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
     clone_call = {}
 
     def capture_git(arguments, cwd, token=None):
@@ -23,7 +25,7 @@ def test_process_issue_uses_temp_directory_as_clone_cwd(monkeypatch):
 
     class DuplicateWorkflow:
         def invoke(self, state):
-            return {"action": "duplicate", "reason": "Already implemented."}
+            return {"action": "duplicate", "reason": "MODEL_RESPONSE_SECRET"}
 
     class FakeGitHub:
         def finish_issue(self, *args, **kwargs):
@@ -50,6 +52,7 @@ def test_process_issue_uses_temp_directory_as_clone_cwd(monkeypatch):
             "repository": {"full_name": "owner/repo"},
             "number": 7,
             "title": "Already implemented",
+            "body": "ISSUE_BODY_SECRET",
         },
         settings,
         FakeGitHub(),
@@ -62,6 +65,10 @@ def test_process_issue_uses_temp_directory_as_clone_cwd(monkeypatch):
     ]
     assert clone_call["cwd_is_directory"]
     assert clone_call["token"] == settings.github_token
+    assert "[owner/repo#7] Cloning repository." in caplog.text
+    assert "[owner/repo#7] GitHub outcome: marked duplicate." in caplog.text
+    assert "ISSUE_BODY_SECRET" not in caplog.text
+    assert "MODEL_RESPONSE_SECRET" not in caplog.text
 
 
 def test_graph_routes_duplicate_issues_without_running_later_subagents(
@@ -109,7 +116,9 @@ def test_graph_routes_duplicate_issues_without_running_later_subagents(
     assert result["reason"] == "Already implemented."
 
 
-def test_graph_retries_execution_until_the_judge_approves(monkeypatch, tmp_path):
+def test_graph_retries_execution_until_the_judge_approves(
+    monkeypatch, tmp_path, caplog
+):
     repository = tmp_path / "repository"
     repository.mkdir()
     source = repository / "app.py"
@@ -143,7 +152,7 @@ def test_graph_retries_execution_until_the_judge_approves(monkeypatch, tmp_path)
     )
     judge_decisions = iter(
         [
-            '{"approved":false,"feedback":"Correct the result."}',
+            '{"approved":false,"feedback":"JUDGE_FEEDBACK_SECRET"}',
             '{"approved":true,"feedback":"Requirements met."}',
         ]
     )
@@ -152,7 +161,7 @@ def test_graph_retries_execution_until_the_judge_approves(monkeypatch, tmp_path)
         if model == "eval":
             return '{"action":"implement","reason":"A change is needed."}'
         if model == "plan":
-            return "## Plan\n\n1. Update the answer.\n"
+            return "PLAN_RESPONSE_SECRET"
         if model == "execution":
             return next(execution_patches)
         if model == "judge":
@@ -178,6 +187,7 @@ def test_graph_retries_execution_until_the_judge_approves(monkeypatch, tmp_path)
         git_commit_name="Agent",
         git_commit_email="agent@example.invalid",
     )
+    caplog.set_level(logging.INFO)
 
     result = workflow.build_workflow(settings).invoke(
         {
@@ -185,7 +195,7 @@ def test_graph_retries_execution_until_the_judge_approves(monkeypatch, tmp_path)
                 "repository": {"full_name": "owner/repo"},
                 "number": 7,
                 "title": "Update answer",
-                "body": "Change the answer to 44.",
+                "body": "ISSUE_BODY_SECRET",
             },
             "repo_path": str(repository),
         }
@@ -196,6 +206,20 @@ def test_graph_retries_execution_until_the_judge_approves(monkeypatch, tmp_path)
     assert result["branch"] == "agent/issue-7"
     assert source.read_text(encoding="utf-8") == "answer = 44\n"
     assert git_commands[-1] == ["push", "--set-upstream", "origin", "agent/issue-7"]
+    assert "[owner/repo#7] Evaluation started." in caplog.text
+    assert "[owner/repo#7] Plan saved." in caplog.text
+    assert "[owner/repo#7] Execution attempt 1 started." in caplog.text
+    assert "[owner/repo#7] Judge rejected attempt 1; retrying execution." in caplog.text
+    assert "[owner/repo#7] Judge approved attempt 2." in caplog.text
+    assert "[owner/repo#7] Branch agent/issue-7 pushed successfully." in caplog.text
+    assert any(
+        record.levelno == logging.WARNING
+        and "Judge rejected attempt 1" in record.message
+        for record in caplog.records
+    )
+    assert "ISSUE_BODY_SECRET" not in caplog.text
+    assert "PLAN_RESPONSE_SECRET" not in caplog.text
+    assert "JUDGE_FEEDBACK_SECRET" not in caplog.text
 
 
 def test_parse_json_accepts_an_object_in_a_json_fence():

@@ -8,6 +8,10 @@ from urllib.parse import quote
 
 import requests
 
+from src.logging_utils import get_issue_logger
+
+logger = logging.getLogger(__name__)
+
 
 class GitHubClient:
     """Authenticated client for the GitHub issue and label APIs."""
@@ -50,16 +54,27 @@ class GitHubClient:
         query = f"is:issue is:open assignee:{assignee} {exclusions}"
         issues: list[dict[str, Any]] = []
 
-        logging.info("Query built %s", query)
-        
+        logger.info("Searching open issues assigned to %s.", assignee)
         for page in range(1, 11):
             response = self._request(
                 "GET",
                 "/search/issues",
                 params={"q": query, "per_page": 100, "page": page},
             )
-            logging.info("Query result %s", response.json())
             page_items = response.json().get("items", [])
+            issue_numbers = [
+                str(item["number"])
+                for item in page_items
+                if isinstance(item, dict)
+                and isinstance(item.get("number"), int)
+                and not isinstance(item["number"], bool)
+            ]
+            logger.info(
+                "GitHub search page %d returned %d issue(s): %s",
+                page,
+                len(page_items),
+                ", ".join(issue_numbers) or "(none)",
+            )
             for issue in page_items:
                 repository_url = issue.get("repository_url", "")
                 prefix = f"{self.api_url}/repos/"
@@ -80,20 +95,26 @@ class GitHubClient:
 
     def claim_issue(self, repository: str, number: int) -> None:
         """Apply a repository label so other poller runs skip the claimed issue."""
+        issue_logger = get_issue_logger(__name__, repository, number)
+        issue_logger.info("Applying the in-progress label.")
         self._ensure_label(repository, self.claim_label, "0075ca")
         self._request(
             "POST",
             f"/repos/{repository}/issues/{number}/labels",
             json={"labels": [self.claim_label]},
         )
+        issue_logger.info("In-progress label applied.")
 
     def release_issue(self, repository: str, number: int) -> None:
         """Remove the in-progress label after an unexpected processing failure."""
+        issue_logger = get_issue_logger(__name__, repository, number)
+        issue_logger.info("Removing the in-progress label.")
         self._request(
             "DELETE",
             f"/repos/{repository}/issues/{number}/labels/"
             f"{quote(self.claim_label, safe='')}",
         )
+        issue_logger.info("In-progress label removed.")
 
     def finish_issue(
         self,
@@ -104,6 +125,8 @@ class GitHubClient:
         close_reason: str | None = None,
     ) -> None:
         """Comment on an issue, replace the claim label, and optionally close it."""
+        issue_logger = get_issue_logger(__name__, repository, number)
+        issue_logger.info("Recording GitHub outcome with label %s.", label)
         self._ensure_label(repository, label, "6f42c1")
         self._request(
             "POST",
@@ -117,11 +140,13 @@ class GitHubClient:
         )
         self.release_issue(repository, number)
         if close_reason:
+            issue_logger.info("Closing issue with reason %s.", close_reason)
             self._request(
                 "PATCH",
                 f"/repos/{repository}/issues/{number}",
                 json={"state": "closed", "state_reason": close_reason},
             )
+        issue_logger.info("GitHub issue update completed.")
 
     def _ensure_label(self, repository: str, name: str, color: str) -> None:
         """Create an agent label when the repository does not already have it."""
