@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
@@ -28,6 +28,18 @@ class Settings:
     plan_max_tokens: int = 16384
     execution_max_tokens: int = 32768
     junior_dev_model: str | None = None
+    langsmith_tracing: bool = False
+    langsmith_api_key: str | None = field(default=None, repr=False)
+    langsmith_project: str = "feedback-agent"
+    langsmith_endpoint: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.langsmith_tracing and not (
+            self.langsmith_api_key and self.langsmith_api_key.strip()
+        ):
+            raise ValueError(
+                "LANGSMITH_API_KEY is required when LANGSMITH_TRACING is true."
+            )
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -58,6 +70,8 @@ class Settings:
         )
         plan_max_tokens = _positive_integer("PLAN_MAX_TOKENS", 16384)
         execution_max_tokens = _positive_integer("EXECUTION_MAX_TOKENS", 32768)
+        langsmith_tracing = _boolean("LANGSMITH_TRACING", False)
+        langsmith_api_key = os.getenv("LANGSMITH_API_KEY", "").strip() or None
         return cls(
             github_token=os.environ["GITHUB_TOKEN"].strip(),
             github_assignee=os.environ["GITHUB_ASSIGNEE"].strip(),
@@ -78,6 +92,11 @@ class Settings:
             anthropic_timeout_seconds=anthropic_timeout_seconds,
             plan_max_tokens=plan_max_tokens,
             execution_max_tokens=execution_max_tokens,
+            langsmith_tracing=langsmith_tracing,
+            langsmith_api_key=langsmith_api_key,
+            langsmith_project=os.getenv("LANGSMITH_PROJECT", "").strip()
+            or "feedback-agent",
+            langsmith_endpoint=os.getenv("LANGSMITH_ENDPOINT", "").strip() or None,
         )
 
 
@@ -91,3 +110,16 @@ def _positive_integer(name: str, default: int) -> int:
     if value < 1:
         raise ValueError(f"{name} must be a positive integer, got {value}.")
     return value
+
+
+def _boolean(name: str, default: bool) -> bool:
+    """Read a strict true/false environment value."""
+    raw_value = os.getenv(name)
+    if raw_value is None or not raw_value.strip():
+        return default
+    normalized = raw_value.strip()
+    if normalized == "true":
+        return True
+    if normalized == "false":
+        return False
+    raise ValueError(f"{name} must be 'true' or 'false'.")

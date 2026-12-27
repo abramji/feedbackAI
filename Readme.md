@@ -92,3 +92,25 @@ Detailed steps within the agent
   files. Issue text and bounded excerpts of tracked source files are sent to Anthropic;
   confirm this complies with your repository's data policy. The agent runs repository
   test commands locally, so only use it with repositories you trust.
+- LangSmith tracing is optional and disabled by default. To enable it, set
+  `LANGSMITH_TRACING=true` and provide `LANGSMITH_API_KEY` in `.env`; the key is
+  required only when tracing is enabled. `LANGSMITH_PROJECT` selects the project
+  (default `feedback-agent`), and `LANGSMITH_ENDPOINT` defaults to
+  `https://api.smith.langchain.com`; accounts in another region should set their
+  regional endpoint. Install the dependency with the normal
+  `python -m pip install -r requirements.txt` setup command.
+- Traces are organized by issue, with nested workflow subagents, model calls, Git
+  operations, repository-context reads, patch application, and regression tests.
+  LangChain's native model runs include prompts, responses, and token usage; the
+  workflow spans include role, step/attempt/task metadata, tool outcomes, and
+  aggregate token metadata when usage is available. Skills are fixed role-capability
+  labels rather than dynamically loaded plugins, and no model-bound tools are
+  configured; Git and test operations appear as tool runs. The execution node is an
+  orchestration span, not a separate execution-lead review.
+- Enabling tracing sends issue text, prompts, repository excerpts, model responses,
+  and tool metadata to LangSmith. Configured credentials and common authorization
+  header/URL forms are redacted, but redaction cannot guarantee removal of every
+  possible secret in repository or issue content. Local logs continue to omit issue
+  text, prompts, model responses, and credentials. Repository test subprocesses do
+  not inherit LangSmith/LangChain tracing variables or credential-like environment
+  variables.
